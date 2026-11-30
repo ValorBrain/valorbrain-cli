@@ -76,6 +76,7 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -686,6 +687,17 @@ def _rest_actionable_error(kind: str, detail: str, url: str = "",
             "engine está sobrecarregado."
         )
     return f"ValorBrain REST falhou: {detail}"
+
+
+def _docid_segment(docid: Any) -> str:
+    """A docid as ONE path segment of a URL.
+
+    memory_used documents docids as '#ab12cd', and a raw '#' starts the URL fragment: the
+    client drops it and the engine received GET /documents/ ("Document not found", FB-0363).
+    Everything outside the unreserved set is percent-encoded, '/' and '?' included, so a
+    docid can never add a segment or a query. Surrounding whitespace is stripped.
+    """
+    return urllib.parse.quote(str(docid).strip(), safe="")
 
 
 def _rest_call_detail(port: int, method: str, path: str,
@@ -1880,7 +1892,7 @@ class ValorBrainProvider(MemoryProvider):
         docid = args.get("docid", "")
         if not docid:
             return json.dumps({"error": "docid is required"})
-        data, err = _rest_call_detail(self._port, "GET", f"/documents/{docid}", run_kind=self._run_kind)
+        data, err = _rest_call_detail(self._port, "GET", f"/documents/{_docid_segment(docid)}", run_kind=self._run_kind)
         if data is None:
             # 404 aqui é o caso comum (docid curto/inexistente), não engine fora
             # do ar: antes respondia "Document not found" para 401 e 5xx também.
@@ -1902,7 +1914,9 @@ class ValorBrainProvider(MemoryProvider):
             return json.dumps({"error": "docid is required"})
         before = args.get("before", 5)
         after = args.get("after", 5)
-        data, err = _rest_call_detail(self._port, "GET", f"/timeline/{docid}?before={before}&after={after}", run_kind=self._run_kind)
+        data, err = _rest_call_detail(
+            self._port, "GET", f"/timeline/{_docid_segment(docid)}?before={before}&after={after}", run_kind=self._run_kind
+        )
         if data is None:
             return _tool_call_error(err)
         return json.dumps(data, ensure_ascii=False)
@@ -1913,7 +1927,7 @@ class ValorBrainProvider(MemoryProvider):
             return json.dumps({"error": "docid is required"})
         limit = args.get("limit", 5)
         data, err = _rest_call_detail(
-            self._port, "GET", f"/graph/similar/{docid}?limit={limit}",
+            self._port, "GET", f"/graph/similar/{_docid_segment(docid)}?limit={limit}",
             timeout=_retrieve_timeout(), run_kind=self._run_kind,
         )
         if data is None:
