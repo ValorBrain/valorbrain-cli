@@ -50,8 +50,8 @@ pass `--force` to replace it, and a backup is written first.
 
 | Command | What it does |
 |---|---|
-| `init --agent [--agent-caller <platform>] [--force]` | Creates an account with a REST key and an MCP token |
-| `init --email <address> [--otp <code>]` | Binds the account to an email via OTP — **neither credential changes**. With `--json`, the first call sends the code and the second (`--otp`) verifies it |
+| `init --agent [--agent-caller <platform>] [--ref <tag>] [--force]` | Creates an account with a REST key and an MCP token. `--ref` records where the signup came from (a guide, a post) as the account's origin |
+| `init --email <address> [--otp <code>] [--ref <tag>]` | Binds the account to an email via OTP — **neither credential changes**. With `--json`, the first call sends the code and the second (`--otp`) verifies it; `--ref` goes with the verify |
 | `identify <platform>` | Records which agent is calling (idempotent) |
 | `add <text>` / `--file <path>` | Stores a memory (`--collection`, `--title`, `--type decision\|observation\|problem\|milestone\|handoff\|lesson\|note`, `--sensitivity public\|internal\|private\|company_confidential`) |
 | `add --key <name> <text>` | Stores it under a stable path (`cli/key/<slug>`): adding the same key again revises the memory (`action: updated`, `revision_count` + 1) |
@@ -78,7 +78,8 @@ Exit codes: `0` ok · `1` server or network failure · `2` usage error · `3`
 credential missing, of the wrong type, or rejected (401/403).
 
 Environment: `VALORBRAIN_API_KEY` (REST key), `VALORBRAIN_MCP_TOKEN` (MCP
-token), `VALORBRAIN_API_URL`, `VALORBRAIN_MCP_URL`. Still accepted with a
+token), `VALORBRAIN_API_URL`, `VALORBRAIN_MCP_URL`, `VALORBRAIN_REF` (the
+signup origin when `init` gets no `--ref`). Still accepted with a
 warning on stderr: `VALORBRAIN_TOKEN` (a `vbm_` value is the MCP token,
 anything else the REST key), `VALORBRAIN_API_TOKEN`, `VALORBRAIN_URL`. A `vbm_`
 token is never sent to the REST API.
@@ -90,6 +91,10 @@ token is never sent to the REST API.
   works if you declare it.
 - **Your text is stored verbatim.** Portuguese stays Portuguese, English
   stays English — nothing is translated or paraphrased on write.
+- **Keep the origin you were given.** When a guide or a page hands you
+  `init --agent --ref <tag>`, run it with the `--ref`: it is how the account
+  records where it came from. It is optional, it is cut to 64 characters by
+  the server, and a bad value never fails the signup.
 - **The notice in `init` output is for you.** It tells you what to surface to
   your human at your next user-facing turn. Do not skip it.
 
