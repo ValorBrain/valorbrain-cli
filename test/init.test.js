@@ -420,6 +420,22 @@ test("init --email --json with an origin keeps it in the command that finishes t
   }
 });
 
+test("the printed claim command quotes an origin the shell would rewrite", async () => {
+  const engine = await fakeEngine(SIGNUP);
+  try {
+    // The engine keeps `~` in a tag; bare, a leading `~` is tilde expansion.
+    const tilde = await run(["init", "--email", "a@example.com", "--ref", "~docs", "--json"], { home: freshHome(SAVED), url: engine.url });
+    assert.equal(tilde.status, 0, tilde.stderr);
+    assert.equal(JSON.parse(tilde.stdout.trim()).next, "valorbrain init --email a@example.com --otp <code> --ref '~docs' --json");
+
+    const quote = await run(["init", "--email", "a@example.com", "--ref", "it's a guide", "--json"], { home: freshHome(SAVED), url: engine.url });
+    assert.equal(quote.status, 0, quote.stderr);
+    assert.equal(JSON.parse(quote.stdout.trim()).next, "valorbrain init --email a@example.com --otp <code> --ref 'it'\\''s a guide' --json");
+  } finally {
+    await engine.close();
+  }
+});
+
 test("init --email prints the login_url the engine returns (PRD R9) and keeps it in --json", async () => {
   const loginUrl = "https://valorbrain.valor.digital/claim/abc.def";
   const engine = await fakeEngine(SIGNUP, { verify: { ok: true, tenant_id: SIGNUP.tenant_id, login_url: loginUrl } });
