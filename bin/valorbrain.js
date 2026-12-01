@@ -29,6 +29,7 @@ Usage: valorbrain <command> [args] [flags]
 Commands:
   init --agent [--agent-caller <platform>]   Create an account: REST key + MCP token (no email needed)
        [--force]                             Replace an existing config (a backup is written first)
+       [--ref <tag>]                         Where this signup came from (a guide, a post): the account's origin
   init --email <address> [--otp <code>]      Claim the account with an email (keys stay the same)
   identify <platform>                        Set/fix which agent is calling (idempotent)
   add <text> | --file <path>                 Store a memory

@@ -77,7 +77,7 @@ function fakeBin(...names) {
 
 // Async on purpose: the fake engine lives in this process, and a blocking
 // spawnSync would stop it from ever answering.
-function run(args, { home, url, path = fakeBin(), stdin = null }) {
+function run(args, { home, url, path = fakeBin(), stdin = null, env = {} }) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [BIN, ...args], {
       env: {
@@ -88,6 +88,8 @@ function run(args, { home, url, path = fakeBin(), stdin = null }) {
         VALORBRAIN_API_URL: url,
         VALORBRAIN_TOKEN: "",
         VALORBRAIN_MCP_TOKEN: "",
+        VALORBRAIN_REF: "",
+        ...env,
       },
       stdio: [stdin === null ? "ignore" : "pipe", "pipe", "pipe"],
     });
@@ -281,6 +283,83 @@ test("an engine that does not issue an MCP token leaves mcp_token null", async (
   }
 });
 
+// Issue 267: the guides teach `init --agent`, and that signup reached the
+// engine with no origin. `--ref` (or VALORBRAIN_REF) goes as attribution.ref,
+// the same first-party funnel field the web signup fills; the engine
+// sanitizes it (src/funnel.ts sanitizeAttribution) and never fails on it.
+const GUIDE_REF = "docs-shared-memory-for-multi-agent-mcp-teams";
+
+test("init --agent --ref sends the origin with the signup", async () => {
+  const engine = await fakeEngine(SIGNUP);
+  const home = freshHome();
+  try {
+    const r = await run(["init", "--agent", "--agent-caller", "claude-code", "--ref", GUIDE_REF, "--json"], { home, url: engine.url });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout.trim()).api_key, API_KEY);
+    assert.equal(engine.calls.length, 1);
+    assert.deepEqual(engine.calls[0].body.attribution, { ref: GUIDE_REF });
+    assert.equal(engine.calls[0].body.agent_caller, "claude-code");
+  } finally {
+    await engine.close();
+  }
+});
+
+test("init --agent without an origin sends the same signup body as before", async () => {
+  const engine = await fakeEngine(SIGNUP);
+  const home = freshHome();
+  try {
+    const r = await run(["init", "--agent", "--agent-caller", "claude-code", "--name", "bot", "--json"], { home, url: engine.url });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(engine.calls[0].body, { agent_name: "bot", agent_caller: "claude-code" });
+  } finally {
+    await engine.close();
+  }
+});
+
+test("VALORBRAIN_REF is the origin when --ref is absent, and --ref wins over it", async () => {
+  const engine = await fakeEngine(SIGNUP);
+  try {
+    const fromEnv = await run(["init", "--agent", "--json"], { home: freshHome(), url: engine.url, env: { VALORBRAIN_REF: "install-script" } });
+    assert.equal(fromEnv.status, 0, fromEnv.stderr);
+    assert.deepEqual(engine.calls[0].body.attribution, { ref: "install-script" });
+
+    const both = await run(["init", "--agent", "--ref", GUIDE_REF, "--json"], { home: freshHome(), url: engine.url, env: { VALORBRAIN_REF: "install-script" } });
+    assert.equal(both.status, 0, both.stderr);
+    assert.deepEqual(engine.calls[1].body.attribution, { ref: GUIDE_REF });
+  } finally {
+    await engine.close();
+  }
+});
+
+test("a blank, long or odd origin never blocks the signup", async () => {
+  const engine = await fakeEngine(SIGNUP);
+  try {
+    const blank = await run(["init", "--agent", "--ref", "   ", "--json"], { home: freshHome(), url: engine.url });
+    assert.equal(blank.status, 0, blank.stderr);
+    assert.equal("attribution" in engine.calls[0].body, false, "a blank origin is not sent");
+
+    const long = await run(["init", "--agent", "--ref", "x".repeat(5000), "--json"], { home: freshHome(), url: engine.url });
+    assert.equal(long.status, 0, long.stderr);
+    assert.ok(engine.calls[1].body.attribution.ref.length <= 200, "the CLI caps what it sends; the engine cuts to 64");
+
+    // Spaces, accents and symbols go as typed: the engine's sanitizer owns the format.
+    const odd = await run(["init", "--agent", "--ref", " Guia Ção! ", "--json"], { home: freshHome(), url: engine.url });
+    assert.equal(odd.status, 0, odd.stderr);
+    assert.deepEqual(engine.calls[2].body.attribution, { ref: "Guia Ção!" });
+    assert.equal(engine.calls.length, 3);
+  } finally {
+    await engine.close();
+  }
+});
+
+test("help --json lists --ref on init", async () => {
+  const r = await run(["help", "--json"], { home: freshHome(), url: "" });
+  assert.equal(r.status, 0, r.stderr);
+  const init = JSON.parse(r.stdout.trim()).commands.find((c) => c.name === "init");
+  assert.ok(init.flags.some((f) => f.flag === "--ref" && f.type === "string"), JSON.stringify(init.flags));
+  assert.match(init.usage, /--ref <tag>/);
+});
+
 const SAVED = { tenant_id: SIGNUP.tenant_id, api_key: API_KEY, mcp_token: MCP_TOKEN, claimed: false };
 
 test("init --email --json requests the OTP and says how to finish, without failing", async () => {
@@ -311,6 +390,47 @@ test("init --email --otp verifies without asking the server to mail a new code",
     assert.deepEqual(engine.calls[0].body, { email: "a@example.com", otp: "123456" });
     assert.equal(readConfig(home).claimed, true);
     assert.equal(readConfig(home).mcp_token, MCP_TOKEN, "claim keeps the MCP token");
+  } finally {
+    await engine.close();
+  }
+});
+
+test("init --email --otp --ref sends the origin with the claim", async () => {
+  const engine = await fakeEngine(SIGNUP);
+  try {
+    const r = await run(["init", "--email", "a@example.com", "--otp", "123456", "--ref", GUIDE_REF, "--json"], { home: freshHome(SAVED), url: engine.url });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(engine.calls.map((c) => c.url), ["/api/v1/agents/claim/verify"]);
+    assert.deepEqual(engine.calls[0].body, { email: "a@example.com", otp: "123456", attribution: { ref: GUIDE_REF } });
+  } finally {
+    await engine.close();
+  }
+});
+
+test("init --email --json with an origin keeps it in the command that finishes the claim", async () => {
+  const engine = await fakeEngine(SIGNUP);
+  try {
+    const r = await run(["init", "--email", "a@example.com", "--ref", GUIDE_REF, "--json"], { home: freshHome(SAVED), url: engine.url });
+    assert.equal(r.status, 0, r.stderr);
+    const out = JSON.parse(r.stdout.trim());
+    assert.equal(out.next, `valorbrain init --email a@example.com --otp <code> --ref ${GUIDE_REF} --json`);
+    assert.deepEqual(engine.calls[0].body, { email: "a@example.com" }, "the OTP request carries no origin");
+  } finally {
+    await engine.close();
+  }
+});
+
+test("the printed claim command quotes an origin the shell would rewrite", async () => {
+  const engine = await fakeEngine(SIGNUP);
+  try {
+    // The engine keeps `~` in a tag; bare, a leading `~` is tilde expansion.
+    const tilde = await run(["init", "--email", "a@example.com", "--ref", "~docs", "--json"], { home: freshHome(SAVED), url: engine.url });
+    assert.equal(tilde.status, 0, tilde.stderr);
+    assert.equal(JSON.parse(tilde.stdout.trim()).next, "valorbrain init --email a@example.com --otp <code> --ref '~docs' --json");
+
+    const quote = await run(["init", "--email", "a@example.com", "--ref", "it's a guide", "--json"], { home: freshHome(SAVED), url: engine.url });
+    assert.equal(quote.status, 0, quote.stderr);
+    assert.equal(JSON.parse(quote.stdout.trim()).next, "valorbrain init --email a@example.com --otp <code> --ref 'it'\\''s a guide' --json");
   } finally {
     await engine.close();
   }
