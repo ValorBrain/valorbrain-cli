@@ -3,6 +3,12 @@
 Agent-native memory for AI agents and the humans who work with them. Zero
 dependencies, Node >= 18.
 
+[![Add to Kiro](https://kiro.dev/images/add-to-kiro.svg)](https://kiro.dev/launch/mcp/add?name=valorbrain&config=%7B%22url%22%3A%22https%3A%2F%2Fmcpbrain.valor.digital%2Fmcp%22%2C%22disabled%22%3Afalse%2C%22autoApprove%22%3A%5B%5D%7D)
+
+[Privacy policy](https://valorbrain.com.br/en/legal/privacy) ·
+[Terms of service](https://valorbrain.com.br/en/legal/terms) ·
+Support: [valorbrain@valor.digital](mailto:valorbrain@valor.digital)
+
 ## Quickstart
 
 ```bash
@@ -116,6 +122,28 @@ locally with an explanation instead of reaching the server, and any HTTP
 error from the MCP host comes back to the client as a JSON-RPC error carrying
 the request id.
 
+### Kiro
+
+The **Add to Kiro** button at the top installs the hosted server with this
+configuration; Kiro shows it for confirmation before writing anything:
+
+```json
+{
+  "mcpServers": {
+    "valorbrain": {
+      "url": "https://mcpbrain.valor.digital/mcp",
+      "disabled": false,
+      "autoApprove": []
+    }
+  }
+}
+```
+
+Kiro IDE and Kiro CLI sign in with OAuth on first use (dynamic client
+registration and PKCE, no token to copy). Kiro Web and Kiro Mobile don't run
+OAuth for servers you add yourself: there, add an `Authorization: Bearer vbm_…`
+header to the same entry, or use the stdio proxy above.
+
 ## Self-hosting
 
 Point at your own deployment:
@@ -126,6 +154,21 @@ valorbrain --url https://your-engine.example.com init --agent
 
 REST base default: `https://valorbrain-api.valor.digital` · MCP default:
 `https://mcpbrain.valor.digital/mcp`
+
+## Support
+
+- Email: [valorbrain@valor.digital](mailto:valorbrain@valor.digital), replies
+  within 24 hours on business days
+- Contact page: https://valorbrain.com.br/en/contact
+- Bugs and feature requests: [GitHub issues](https://github.com/ValorBrain/valorbrain-cli/issues)
+- Docs: https://docs.valorbrain.com.br
+
+## Privacy and terms
+
+- Privacy policy: https://valorbrain.com.br/en/legal/privacy
+- Terms of service: https://valorbrain.com.br/en/legal/terms
+- What the hooks send from your machine:
+  https://docs.valorbrain.com.br/docs/concepts/what-leaves-your-machine
 
 ## License
 
