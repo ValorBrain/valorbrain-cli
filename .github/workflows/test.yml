@@ -1,7 +1,8 @@
 name: test
 
-# Contract tests for the CLI (node --test, zero dependencies). Same runner
-# labels as publish.yml.
+# Contract tests for the CLI and for @valorbrain/connect (node --test, zero
+# dependencies: connect imports `yaml` optionally and its suite runs without
+# it). Both packages are published from this repo, so both suites gate the PR.
 
 on:
   pull_request:
@@ -20,4 +21,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: npm test
+      - name: "@valorbrain/cli"
+        run: npm test
+      - name: "@valorbrain/connect"
+        working-directory: packages/connect
+        run: npm test

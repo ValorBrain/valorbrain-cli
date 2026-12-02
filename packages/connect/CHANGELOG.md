@@ -15,6 +15,15 @@
   processo `grok -p …`, com o argv como foi chamado. Grok interativo continua
   sem run kind. Os contornos `VALORBRAIN_SEND_TRANSCRIPT=off` e
   `VALORBRAIN_RUN_KIND=routine` continuam valendo e vencendo a inferência.
+- **`--status --harness hermes` lê a versão do contrato do plugin.** O plugin
+  do Hermes não tem arquivo de regras: o contrato fica em `_CONTRACT_VERSION`,
+  no próprio `__init__.py`. O `statusFor()` procurava ali o marker
+  `valorbrain-contract: vN` e mostrava `○ plugin no valorbrain block` com o
+  plugin instalado e no contrato vigente. Agora: versão igual à do manifesto é
+  `ok` (`contract v8`), versão antiga é `drift` (`contract v7 (current is
+  v8)`), arquivo sem `_CONTRACT_VERSION` é `drift` (`plugin without a contract
+  version — reinstall it`) e arquivo ausente segue `missing`. Mesma leitura
+  que o `verify()` do adapter do Hermes no engine já fazia.
 - **Textos: um token por computador.** Desde 16/10/2026 a aprovação no app
   (`/cli/link`, agentxagi/valorbrain-saas#80) cria um token MCP da pessoa por
   computador, usado por todos os agentes que ela autorizou, e entrega esse
