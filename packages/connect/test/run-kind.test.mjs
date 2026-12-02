@@ -17,7 +17,7 @@ const T0 = Date.parse('2026-10-16T12:00:00Z');
 const homes = [];
 process.on('exit', () => { for (const h of homes) rmSync(h, { recursive: true, force: true }); });
 
-const HARNESSES = ['claude-code', 'codex', 'kiro', 'gemini-cli', 'cursor', 'omp', 'hermes'];
+const HARNESSES = ['claude-code', 'codex', 'kiro', 'gemini-cli', 'cursor', 'grok', 'omp', 'hermes'];
 function home() {
     const h = mkdtempSync(join(tmpdir(), 'vb-run-kind-'));
     homes.push(h);
@@ -117,6 +117,36 @@ test('gemini in CI, kiro --no-interactive and cursor -p are routine; their inter
     };
     assert.equal(await cursorStart(['/home/u/.local/bin/cursor-agent -p --output-format json rename']), 'routine');
     assert.equal(await cursorStart(['/home/u/.local/bin/cursor-agent']), undefined);
+});
+
+test('grok -p (and --single, --prompt-file, --prompt-json) is routine on its stop checkpoint; an interactive grok sends none', async () => {
+    // Grok runs the Stop hook only; the run kind rides on the due checkpoint.
+    // What ps shows above the hook (grok 1.0.97): the hook's `sh -c`, then grok as it was started.
+    const shell = 'sh -c node "/home/u/.valorbrain/bin/connect/launcher.mjs" hook stop --harness=grok';
+    const grokStop = async (grok, above = '-bash') => {
+        const h = home();
+        const fake = api();
+        const stop = { hookEventName: 'Stop', hook_event_name: 'Stop', sessionId: 'gk', stopHookActive: false, reason: 'end_turn', workspaceRoot: '/work/proj' };
+        for (const t of [1, 2, 11]) await hook(['stop', '--harness=grok'], { h, fake, payload: stop, ancestors: [shell, grok, above], now: T0 + t * MIN });
+        const checkpoint = fake.calls.find((c) => c.body?.event === 'stop');
+        assert.ok(checkpoint, `${grok}: the checkpoint was asked for`);
+        return checkpoint.headers['x-run-kind'];
+    };
+    for (const grok of [
+        '/home/u/.grok/bin/grok -p say ok --output-format json',
+        '/home/u/.grok/bin/grok -c -p continue the release notes',
+        '/home/u/.grok/bin/grok --resume 0d5c --single=rename the helper',
+        '/home/u/.grok/bin/agent -p rename',
+        '/home/u/.grok/downloads/grok-linux-x86_64 --prompt-file /tmp/task.md',
+        'grok --prompt-json [{"type":"text","text":"hi"}]',
+    ]) assert.equal(await grokStop(grok), 'routine', grok);
+    for (const grok of [
+        '/home/u/.grok/bin/grok',
+        '/home/u/.grok/bin/grok fix the flaky test',
+        '/home/u/.grok/bin/grok -c',
+    ]) assert.equal(await grokStop(grok), undefined, grok);
+    // The nearest grok decides: a -p further up (the script that started it) is not grok's.
+    assert.equal(await grokStop('/home/u/.grok/bin/grok', 'python3 run.py -p nightly'), undefined);
 });
 
 test('codex: an exec/SDK rollout is routine; an interactive one or a sub-agent thread sends none', async () => {
