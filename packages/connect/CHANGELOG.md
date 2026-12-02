@@ -26,6 +26,16 @@
   a esta versão, o `subagent-start` do pin antigo é um no-op (sem saída,
   código 0). Depende do PR do motor que entrega o evento `subagent_start`
   (agentxagi/valorbrain#1443).
+- **O token nunca vai ao stderr.** Um token com caractere de controle no meio
+  (`\n`, NUL) faz o `fetch` lançar `Headers.append: "Bearer <token>" is an
+  invalid header value`, e o hook escrevia a mensagem inteira. Toda linha de
+  stderr dos hooks passa agora por `redactToken` (o token inteiro e cada pedaço
+  de 8 caracteres ou mais entre caracteres de controle viram `<token>`): vale
+  para `session-start`, `prompt`, `subagent-start` e `stop`.
+- **O bloco do `subagent-start` sai bem formado.** Se o motor cortar o bloco no
+  meio de um emoji, o substituto solto é trocado por U+FFFD (`toWellFormed`,
+  Node 20 ou mais; no 18 o bloco sai como veio) em vez de ir ao subagente como
+  `\ud83d` solto.
 
 ## 0.13.1 — 2026-12-01
 

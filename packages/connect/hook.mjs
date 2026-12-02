@@ -450,8 +450,11 @@ export function renderContext(dialect, event, context, payload = {}) {
         // block it. Claude Code: hookSpecificOutput.additionalContext, `hookEventName` = "SubagentStart".
         // Codex: plain text on stdout is added as developer context for the subagent. Nothing to say: no output.
         if (!has) return '';
-        if (dialect === 'claude') return JSON.stringify({ hookSpecificOutput: { hookEventName: 'SubagentStart', additionalContext: context } });
-        if (dialect === 'codex') return context;
+        // The engine may cut its block in the middle of an emoji, leaving half a surrogate pair: JSON escapes it as
+        // \ud83d and the harness parses a string that is not well formed. Node >= 20 has toWellFormed (engines says >= 18).
+        const block = context.toWellFormed?.() ?? context;
+        if (dialect === 'claude') return JSON.stringify({ hookSpecificOutput: { hookEventName: 'SubagentStart', additionalContext: block } });
+        if (dialect === 'codex') return block;
         return '';
     }
     switch (dialect) {
@@ -779,6 +782,19 @@ function readPrompt(p) {
 }
 
 /**
+ * `text` with the credential taken out: the whole token, and each piece of it between control characters (an error
+ * that quotes a malformed header value may cut it there). Pieces under 8 characters are left alone: they would also
+ * eat ordinary words.
+ */
+export function redactToken(text, token) {
+    let out = String(text);
+    if (typeof token !== 'string' || !token) return out;
+    const pieces = token.split(/[\u0000-\u001f\u007f]+/).filter((p) => p.length >= 8);
+    for (const secret of [token, ...pieces].sort((a, b) => b.length - a.length)) out = out.split(secret).join('<token>');
+    return out;
+}
+
+/**
  * Run one hook. Returns the exit code (always 0 — silence is the failure mode).
  *
  * `deps` makes it testable and lets the installer plug in its self-heal:
@@ -791,7 +807,7 @@ export async function runHook(argv, deps = {}) {
     const now = deps.now ?? Date.now();
     const fetchImpl = deps.fetchImpl ?? ((u, i) => fetch(u, i));
     const out = deps.out ?? ((s) => process.stdout.write(s + '\n'));
-    const err = deps.err ?? ((s) => process.stderr.write(`[valorbrain] ${s}\n`));
+    const errOut = deps.err ?? ((s) => process.stderr.write(`[valorbrain] ${s}\n`));
     const clientVersion = deps.clientVersion ?? '0.6.0';
     const payload = deps.payload && typeof deps.payload === 'object' ? deps.payload : {};
 
@@ -803,6 +819,9 @@ export async function runHook(argv, deps = {}) {
 
     const creds = resolveCredentials({ argv, env, home, harness });
     const event = normalizeEvent(name);
+    // Every stderr line goes through here: the token travels in a header, and a malformed one (a control character
+    // in the middle) makes fetch throw a message that quotes the whole header value (`Headers.append: "Bearer ..."`).
+    const err = (s) => errOut(redactToken(s, creds.token));
 
     if (!creds.token) {
         // Not an error for the harness, but the user should be able to find out.
