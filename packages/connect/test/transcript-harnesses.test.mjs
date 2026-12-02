@@ -1,5 +1,5 @@
 // connect 0.12.0 — the Stop-hook transcript upload for Codex, Gemini CLI, Kiro,
-// Cursor and OpenCode, and Claude Code's attended signal. Fixtures in
+// Cursor and OpenCode, and Claude Code's attended signal; 0.13.1 — `grok -p`. Fixtures in
 // fixtures/transcripts/ keep the harnesses' real payload and file shapes
 // (captured from codex-cli 0.160.0 and kiro-cli 2.20.1 --v3 runs, the
 // gemini-cli 0.43.0 and cursor-agent 2026.05.20 bundles, the OpenCode
@@ -51,10 +51,13 @@ const LAUNCHER = 'node /home/u/.valorbrain/bin/connect/launcher.mjs hook stop';
 const GEMINI = 'node --max-old-space-size=8192 /usr/lib/node_modules/@google/gemini-cli/bundle/gemini.js';
 const KIRO_ACP = 'node /home/u/.local/share/kiro-cli/kas/2.20.1/node_modules/@kiro/agent/dist/server/acp-server.js';
 const CURSOR = '/home/u/.local/share/cursor-agent/versions/2026.05.20-2b5dd59/node --use-system-ca /home/u/.local/share/cursor-agent/versions/2026.05.20-2b5dd59/index.js';
+// Grok 1.0.97 runs the hook command through `sh -c`, as its own child.
+const GROK = '/home/u/.grok/bin/grok';
 const INTERACTIVE = {
     'gemini-cli': [`${LAUNCHER} --harness=gemini-cli`, `${GEMINI} --approval-mode yolo`, '-bash'],
     kiro: [`${LAUNCHER} --harness=kiro`, KIRO_ACP, 'kiro-cli-chat chat --v3', 'kiro-cli', '-bash'],
     cursor: [`${LAUNCHER} --harness=cursor`, CURSOR, '-bash'],
+    grok: [`sh -c ${LAUNCHER} --harness=grok`, GROK, '-bash'],
 };
 
 /**
@@ -232,6 +235,29 @@ test('cursor: cursor-agent -p, aborted turns and the legacy .txt transcript neve
     const txt = place('cursor-transcript.jsonl', join(h, 'c.txt'));
     assert.deepEqual(await stops(h, 'cursor', (i) => payload('cursor-stop.json', { TRANSCRIPT: txt, GENERATION: `txt-${i}` }), { transcript: txt, count: 5 }), [], '.txt');
     assert.equal((await stops(h, 'cursor', (i) => payload('cursor-stop.json', { TRANSCRIPT: t, GENERATION: `ok-${i}` }), { transcript: t, start: T0 + 60 * MIN })).length, 1, 'control');
+});
+
+// ── Grok ─────────────────────────────────────────────────────────────────────
+
+test('grok: an interactive session uploads after 3 end_turn Stops; grok -p, resumed with -c, never does', async () => {
+    // The Stop payload of grok 1.0.97 (camelCase and snake_case keys), trimmed.
+    const grokStop = (t, i) => ({
+        hookEventName: 'Stop', hook_event_name: 'Stop', sessionId: 'gk-1', session_id: 'gk-1', stopHookActive: false,
+        reason: 'end_turn', promptId: `prompt-${i}`, transcriptPath: t, transcript_path: t, cwd: '/work/proj', workspaceRoot: '/work/proj',
+    });
+    const h = home('grok');
+    const t = place('opencode-session.jsonl', join(h, '.grok', 'sessions', 'gk-1.jsonl'));
+    assert.deepEqual(await stops(h, 'grok', (i) => grokStop(t, i), { transcript: t }), [upload('grok', 'gk-1', t)]);
+    for (const scripted of [`${GROK} -p say ok`, `${GROK} -c -p continue`, `${GROK} --resume gk-1 --single=continue`, '/home/u/.grok/bin/agent --prompt-file /tmp/task.md']) {
+        const h2 = home('grok');
+        const t2 = place('opencode-session.jsonl', join(h2, 's.jsonl'));
+        const ancestors = [`sh -c ${LAUNCHER} --harness=grok`, scripted, 'bash nightly.sh'];
+        assert.deepEqual(await stops(h2, 'grok', (i) => grokStop(t2, i), { transcript: t2, ancestors, count: 5 }), [], scripted);
+    }
+    // VALORBRAIN_SEND_TRANSCRIPT=off still turns an interactive session off.
+    const h3 = home('grok');
+    const t3 = place('opencode-session.jsonl', join(h3, 's.jsonl'));
+    assert.deepEqual(await stops(h3, 'grok', (i) => grokStop(t3, i), { transcript: t3, env: { VALORBRAIN_SEND_TRANSCRIPT: 'off' }, count: 5 }), [], 'env off');
 });
 
 // ── OpenCode ─────────────────────────────────────────────────────────────────

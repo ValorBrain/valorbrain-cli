@@ -1,7 +1,20 @@
 # Changelog — @valorbrain/connect
 
-## Não lançado
+## 0.13.1 — 2026-12-01
 
+- **`grok -p` é run roteirizado.** O `HEADLESS_CLI` ganhou a entrada `grok`:
+  o hook acha o processo do Grok Build entre os ancestrais (`grok`, `agent` ou
+  `grok-<os>-<arch>`, os nomes com que o instalador do Grok liga o mesmo
+  binário) e lê as flags de turno único da 1.0.97: `-p`/`--single`,
+  `--prompt-file` e `--prompt-json`. Com isso o `inferRunKind` manda
+  `X-Run-Kind: routine` no checkpoint do Stop de um `grok -p`, e o
+  `kickTranscriptUpload` não envia o transcript dele, nem quando um job
+  retoma a sessão com `-c`/`--resume` e passa do piso de 3 Stops. Antes, um
+  `grok -p` era tratado como sessão de uma pessoa. Conferido com o Grok Build
+  1.0.97 de verdade: o hook roda como `sh -c <comando>` filho direto do
+  processo `grok -p …`, com o argv como foi chamado. Grok interativo continua
+  sem run kind. Os contornos `VALORBRAIN_SEND_TRANSCRIPT=off` e
+  `VALORBRAIN_RUN_KIND=routine` continuam valendo e vencendo a inferência.
 - **Textos: um token por computador.** Desde 16/10/2026 a aprovação no app
   (`/cli/link`, agentxagi/valorbrain-saas#80) cria um token MCP da pessoa por
   computador, usado por todos os agentes que ela autorizou, e entrega esse

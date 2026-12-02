@@ -48,7 +48,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** This package's version. Also its directory name under ~/.valorbrain/bin/connect/. */
-export const CLIENT_VERSION = '0.13.0';
+export const CLIENT_VERSION = '0.13.1';
 
 export const HOOK_PROTOCOL = 2;
 export const DEFAULT_API = 'https://valorbrain-api.valor.digital';
@@ -1258,7 +1258,8 @@ function unattended(attended, entrypoint) {
  * Claude Code session (payload or hook env), an omp `print`/`json` run, a
  * Hermes `cron` context or oneshot/cron/batch/kanban/api source, a `codex
  * exec`/SDK rollout and the scripted runs headlessRun sees (`gemini -p` or CI,
- * `kiro-cli --no-interactive`, `cursor-agent -p`). '' when nothing says so.
+ * `kiro-cli --no-interactive`, `cursor-agent -p`, `grok -p`). '' when nothing
+ * says so.
  * `ancestors` is called only for the harnesses headlessRun reads it for.
  */
 export function inferRunKind(dialect, env = {}, payload = {}, ancestors = () => []) {
@@ -1560,6 +1561,9 @@ function geminiArgsHeadless(args) {
     return false;
 }
 
+/** Grok Build's single-turn flags (`grok --help`, 1.0.97): `-p`/`--single [<PROMPT>]`, `--prompt-file`, `--prompt-json`. */
+const GROK_SINGLE_TURN = /^(?:-p|--single|--prompt-file|--prompt-json)(?:=|$)/;
+
 /** Per harness: the CLI's process (by argv token) and its flags for a scripted, non-interactive run. */
 const HEADLESS_CLI = {
     gemini: { entry: (t) => ['gemini', 'gemini.js'].includes(baseName(t)), headless: geminiArgsHeadless },
@@ -1568,13 +1572,21 @@ const HEADLESS_CLI = {
         entry: (t) => baseName(t) === 'cursor-agent' || /cursor-agent[\\/]versions[\\/][^\\/]+[\\/]index\.js$/.test(t),
         headless: (args) => args.some((a) => a === '-p' || a === '--print'),
     },
+    // Grok Build is one native binary: the installer links ~/.grok/bin/grok and
+    // ~/.grok/bin/agent to ~/.grok/downloads/grok-<os>-<arch>, and ps shows the
+    // name it was started by. It runs the Stop hook as its own child (`sh -c`).
+    grok: {
+        entry: (t) => ['grok', 'agent'].includes(baseName(t)) || /^grok-(?:linux|macos|darwin)-(?:x86_64|aarch64|arm64)$/.test(baseName(t)),
+        headless: (args) => args.some((a) => GROK_SINGLE_TURN.test(a)),
+    },
 };
 
 /**
  * A scripted run of a harness whose Stop payload does not say so: `gemini -p`
  * (or a query argument, or CI — Gemini's own headless rule),
- * `kiro-cli chat --no-interactive`, `cursor-agent -p`. Read from the argv of
- * the harness process that spawned this hook.
+ * `kiro-cli chat --no-interactive`, `cursor-agent -p`, `grok -p` (or
+ * `--single`, `--prompt-file`, `--prompt-json`). Read from the argv of the
+ * harness process that spawned this hook.
  */
 export function headlessRun(dialect, env = {}, ancestors = []) {
     if (dialect === 'gemini' && env.GEMINI_CLI_INTEGRATION_TEST !== 'true' && (env.CI === 'true' || env.GITHUB_ACTIONS === 'true')) return true;
