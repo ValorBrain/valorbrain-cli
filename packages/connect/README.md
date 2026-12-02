@@ -309,14 +309,16 @@ por diretório.
 
 ### Hooks (protocolo v2, ADR-058)
 
-Desde a 0.5.0 os hooks cobrem três momentos. Nenhum deles roda LLM do
-ValorBrain nem envia transcript (exceto com `--transcript on`, acima):
+Desde a 0.5.0 os hooks cobrem três momentos (e, desde a 0.14.0, um quarto: o
+início de um subagente). Nenhum deles roda LLM do ValorBrain nem envia
+transcript (exceto com `--transcript on`, acima):
 
 | momento | o que faz |
 |---|---|
 | `session-start` | contexto da sessão (`POST /api/v1/hooks/cue`) |
 | `prompt` | contexto do prompt (mesmo endpoint) |
 | `stop` | a cada alguns turnos, um **checkpoint de memória** |
+| `subagent-start` | Claude Code e Codex: ao nascer, o subagente recebe um bloco curto de tamanho fixo (ledger do pai com a linha `origin`, decisões do assunto, como gravar); sem recall, falha abre |
 
 O checkpoint chega pelo mecanismo de continuação do próprio harness:
 
