@@ -4,9 +4,14 @@
 // person lost `model` and their own hooks. Run: npm test
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { createServer } from 'node:http';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { SIGNED_ENV, signedManifestHeaders } from './signed-stub.mjs';
 
 process.env.VALORBRAIN_CONNECT_NO_MAIN = '1';
 const { planFor, ownsHooksFile, handEdited, managedHash } = await import('../index.mjs');
@@ -146,4 +151,123 @@ test('ownsHooksFile: the file name and its entries decide, never the directories
         ['/home/me/.grok/hooks/valorbrain.json', SHARED, false],
     ];
     for (const [path, raw, want] of rows) assert.equal(ownsHooksFile(path, raw), want, `${path} ${raw === null ? '(absent)' : raw.slice(0, 40)}`);
+});
+
+// ── the real CLI, install and --remove, with a stub engine ───────────────────
+// The same bug lived in the install and in --remove (a path with "valorbrain" took the shared settings.json for ours:
+// the install rewrote it, --remove deleted it). Here the CLI itself runs, in homes and projects under such paths.
+
+const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'index.mjs');
+const CMD = (event, harness) => `npx -y @valorbrain/connect@0.14.0 hook ${event} --harness=${harness}`;
+const entry = (event) => [{ matcher: '', hooks: [{ type: 'command', command: CMD(event, 'claude-code'), timeout: 10 }] }];
+const MANIFESTS = {
+    'claude-code': {
+        name: 'Claude Code', harness: 'claude-code', contract_version: '8', hooks_available: true, hook_protocol: 2, notes: [],
+        artifacts: [{
+            kind: 'hooks', path: '~/.claude/settings.json', label: 'lifecycle hooks', strategy: 'write', best_effort: false,
+            contents: JSON.stringify({ hooks: { SessionStart: entry('session-start'), Stop: entry('stop') } }, null, 2) + '\n',
+        }],
+    },
+    kiro: {
+        name: 'Kiro', harness: 'kiro', contract_version: '8', hooks_available: true, hook_protocol: 2, notes: [],
+        artifacts: [{
+            kind: 'hooks', path: '~/.kiro/hooks/valorbrain.json', label: 'lifecycle hooks (kiro standalone)', strategy: 'write', best_effort: false,
+            contents: JSON.stringify({ version: 'v1', hooks: [{ name: 'valorbrain-stop', trigger: 'Stop', action: { type: 'command', command: CMD('stop', 'kiro') } }] }, null, 2) + '\n',
+        }],
+    },
+};
+
+function stubEngine() {
+    const server = createServer((req, res) => {
+        const u = new URL(req.url, 'http://stub');
+        req.resume();
+        req.on('end', () => {
+            const m = u.pathname === '/setup/artifacts' ? MANIFESTS[u.searchParams.get('agent')] : null;
+            if (m) {
+                const body = JSON.stringify(m);
+                res.writeHead(200, { 'content-type': 'application/json', ...signedManifestHeaders(body) });
+                return res.end(body);
+            }
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ ok: true }));
+        });
+    });
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, url: `http://127.0.0.1:${server.address().port}` })));
+}
+
+function cli(h, cwd, url, args) {
+    const env = { PATH: process.env.PATH, HOME: h, NO_COLOR: '1', VALORBRAIN_API_URL: url, ...SIGNED_ENV };
+    return new Promise((resolve) => {
+        execFile(process.execPath, [CLI, '--token', 'vbm_test', ...args], { env, cwd, timeout: 30_000 }, (err, stdout, stderr) => {
+            resolve({ code: err ? (err.code ?? 1) : 0, stdout, stderr });
+        });
+    });
+}
+
+test('the CLI: install and --remove keep what is the person\'s in settings.json, under any HOME', async () => {
+    const { server, url } = await stubEngine();
+    try {
+        for (const [label, home] of Object.entries(HOMES)) {
+            const h = join(home, 'cli');
+            mkdirSync(join(h, '.claude'), { recursive: true });
+            writeFileSync(join(h, '.claude', 'settings.json'), SETTINGS);
+            const installed = await cli(h, h, url, ['--harness', 'claude-code']);
+            assert.equal(installed.code, 0, `${label}: ${installed.stderr}`);
+            const after = JSON.parse(readFileSync(join(h, '.claude', 'settings.json'), 'utf-8'));
+            assert.equal(after.model, 'opus', `${label}: model kept by the install`);
+            assert.deepEqual(after.hooks.PreToolUse, [USER_PRETOOL], label);
+            assert.equal(ours(commands(after, 'Stop')).length, 1, label);
+
+            const removed = await cli(h, h, url, ['--harness', 'claude-code', '--remove']);
+            assert.equal(removed.code, 0, `${label}: ${removed.stderr}`);
+            assert.ok(existsSync(join(h, '.claude', 'settings.json')), `${label}: --remove does not delete the shared settings.json`);
+            const gone = JSON.parse(readFileSync(join(h, '.claude', 'settings.json'), 'utf-8'));
+            assert.equal(gone.model, 'opus', `${label}: model kept by --remove`);
+            assert.deepEqual(gone.permissions, { allow: ['Bash(ls)'] }, label);
+            assert.deepEqual(gone.hooks.SessionStart, [USER_SESSION], `${label}: their hook stays`);
+            assert.deepEqual(gone.hooks.PreToolUse, [USER_PRETOOL], label);
+            assert.equal(readFileSync(join(h, '.claude', 'settings.json'), 'utf-8').includes('@valorbrain/connect'), false, `${label}: ours are gone`);
+        }
+    } finally {
+        server.close();
+    }
+});
+
+test('the CLI: --scope workspace in a repo under .../valorbrain/ writes and removes the project\'s own file only (both kiro engines)', async () => {
+    const { server, url } = await stubEngine();
+    const modes = [
+        { label: 'v3', args: [], rel: ['.kiro', 'hooks'] },
+        { label: 'legacy', args: ['--kiro-engine', 'legacy'], rel: ['.kiro', 'agents'] },
+    ];
+    try {
+        for (const [label, base] of Object.entries(HOMES)) {
+            const home = join(base, 'ws'); // a home of its own: the standalone test above leaves a user-level file in the others
+            for (const repoParent of ['valorbrain', 'plain-repos']) {
+                for (const mode of modes) {
+                    const where = `${label}/${repoParent}/${mode.label}`;
+                    const repo = join(home, 'work', repoParent, mode.label, 'repo');
+                    const dir = join(repo, ...mode.rel);
+                    mkdirSync(dir, { recursive: true });
+                    // A file of the person's own, in the same folder, and the user-level file that the project scope must not write.
+                    const theirs = JSON.stringify({ name: 'mine', hooks: { stop: [{ command: '/home/me/mine.sh' }] } });
+                    writeFileSync(join(dir, 'mine.json'), theirs);
+                    const installed = await cli(home, repo, url, ['--harness', 'kiro', '--scope', 'workspace', ...mode.args]);
+                    assert.equal(installed.code, 0, `${where}: ${installed.stderr}`);
+                    const file = join(dir, 'valorbrain.json');
+                    assert.ok(existsSync(file), `${where}: written in the project`);
+                    assert.match(readFileSync(file, 'utf-8'), /@valorbrain\/connect@0\.14\.0 hook stop --harness=kiro/, where);
+                    assert.equal(existsSync(join(home, '.kiro', 'hooks', 'valorbrain.json')), false, `${where}: nothing at user level`);
+                    assert.equal(existsSync(join(home, '.kiro', 'agents', 'valorbrain.json')), false, `${where}: nothing at user level`);
+                    assert.equal(readFileSync(join(dir, 'mine.json'), 'utf-8'), theirs, `${where}: the person's file untouched`);
+
+                    const removed = await cli(home, repo, url, ['--harness', 'kiro', '--scope', 'workspace', '--remove', ...mode.args]);
+                    assert.equal(removed.code, 0, `${where}: ${removed.stderr}`);
+                    assert.equal(existsSync(file), false, `${where}: removed from the project`);
+                    assert.equal(readFileSync(join(dir, 'mine.json'), 'utf-8'), theirs, `${where}: the person's file survives --remove`);
+                }
+            }
+        }
+    } finally {
+        server.close();
+    }
 });
