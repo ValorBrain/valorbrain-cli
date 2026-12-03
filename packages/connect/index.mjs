@@ -1250,10 +1250,12 @@ function planFor(manifest, token, home, remove, cwd = process.cwd(), { launcher 
         after = rm ? mergeToml(before, rendered, true) : repairTomlMcp(mergeToml(before, rendered, false), String(manifest.harness || ""));
       } else if (artifact.kind === "mcp") {
         after = mergeJson(before ?? "{}", rendered, rm);
-      } else if (artifact.kind === "hooks" && path.endsWith(".json") && !/valorbrain/i.test(path)) {
+      } else if (artifact.kind === "hooks" && path.endsWith(".json") && !ownsHooksFile(path, before)) {
         // Arquivo COMPARTILHADO do cliente (ex.: ~/.claude/settings.json):
         // merge por evento, nunca overwrite. Arquivos nossos (valorbrain.json,
         // plugins/valorbrain.ts) seguem o caminho normal (write/delete).
+        // Quem decide é o arquivo e o que há nele (ownsHooksFile), nunca o
+        // caminho acima dele (FB-0493).
         after = mergeHooksJson(before ?? "", rendered, rm, { migrate: migrateSelfHosted });
       } else if (artifact.strategy === "merge") {
         const block = extractBlock(rendered);
@@ -1504,6 +1506,32 @@ export function selfHostedKiroStandalones({ home, cwd = home }) {
 }
 
 /**
+ * A hooks JSON file that is ours alone, written whole and deleted whole (Kiro's
+ * and Grok's `valorbrain.json`): the file's own name says so and, when the file
+ * exists, so do its entries: every command in it is one of ours (connect's or a
+ * self-hosted one), or it is the Kiro v1 shape, a list of hooks that nobody
+ * else writes into. Anything else is shared with the person and is merged.
+ *
+ * It is never the path ABOVE the file that decides. Until 0.14.0 any path
+ * containing "valorbrain" counted as ours, so a HOME under `/home/valorbrain/`
+ * (a system user, a Hermes profile) or a checkout under `.../valorbrain/` made
+ * the shared `~/.claude/settings.json` look like ours: the install rewrote the
+ * whole file and the person lost `model` and their own hooks (FB-0493).
+ */
+export function ownsHooksFile(path, raw) {
+  if (!/^valorbrain\.json$/i.test(String(path).split(/[\\/]/).pop())) return false;
+  if (raw == null) return true;
+  let cfg;
+  try {
+    cfg = JSON.parse(raw);
+  } catch {
+    return true; // not JSON: a file by this name is ours to write, as it always was
+  }
+  if (Array.isArray(cfg?.hooks)) return true; // Kiro v1 shape
+  return hookCommands(cfg).every((c) => isConnectHookEntry(c) || isSelfHostedHookCommand(c));
+}
+
+/**
  * Merge our hooks into a JSON file the CUSTOMER owns (ex.:
  * `~/.claude/settings.json`). O servidor renderiza o arquivo a partir de uma
  * base vazia — sobrescrever aqui apagaria hooks e permissões do cliente (bug
@@ -1660,7 +1688,7 @@ function ourHookEntries(raw) {
 function managedHash(artifact, path, raw) {
   if (artifact.kind === "mcp" || raw === null) return null;
   let view = raw;
-  if (artifact.kind === "hooks" && path.endsWith(".json") && !/valorbrain/i.test(path)) {
+  if (artifact.kind === "hooks" && path.endsWith(".json") && !ownsHooksFile(path, raw)) {
     try { view = ourHookEntries(raw); } catch { view = raw; }
   } else if (artifact.strategy === "merge") {
     view = extractBlock(raw) ?? "";
@@ -2572,7 +2600,7 @@ function hookEntriesChanged(change) {
 
 // Pure pieces the tests exercise (node --test test/). Importing this module for
 // them sets VALORBRAIN_CONNECT_NO_MAIN so the dispatch below does not run.
-export { hookEntriesChanged, mergeHooksJson, planFor };
+export { hookEntriesChanged, managedHash, mergeHooksJson, planFor };
 
 // ─── dispatch ────────────────────────────────────────────────────────────────
 
