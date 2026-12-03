@@ -1,5 +1,24 @@
 # Changelog — @valorbrain/connect
 
+## Unreleased
+
+- **A instalação não reescreve mais o `settings.json` de quem tem "valorbrain"
+  no caminho do HOME (FB-0493).** Até a 0.14.0, `planFor` e `managedHash`
+  tratavam como "arquivo nosso" (escrito inteiro, apagado inteiro) qualquer
+  caminho que contivesse `valorbrain`: um HOME em `/home/valorbrain/` (usuário
+  de sistema, perfil do Hermes) ou um repositório em `.../valorbrain/` fazia o
+  `~/.claude/settings.json` compartilhado parecer nosso, e a instalação o
+  reescrevia inteiro: sumiam o `model`, as permissões e os hooks da pessoa (só
+  sobrava o `.valorbrain-bak`). O mesmo teste, em `managedHash`, fazia a
+  detecção de edição manual olhar o arquivo todo em vez das nossas entradas.
+  Agora `ownsHooksFile(path, raw)` decide pelo nome do arquivo
+  (`valorbrain.json`, o do Kiro e do Grok) e pelas entradas dele (todo comando
+  é nosso, do connect ou self-hosted; ou o formato v1 do Kiro, uma lista de
+  hooks); o caminho acima do arquivo nunca conta. O resto é arquivo
+  compartilhado: o merge vale para qualquer caminho e só as entradas nossas
+  (`isConnectHookEntry`) são trocadas ou removidas. Um `valorbrain.json` em
+  que a pessoa pôs um hook dela também passa a ser mesclado, não substituído.
+
 ## 0.14.0 — 2026-12-02
 
 - **Hook `subagent-start` (FB-0427).** Um subagente começa com o contexto
