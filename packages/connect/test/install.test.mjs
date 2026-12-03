@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 process.env.VALORBRAIN_CONNECT_NO_MAIN = '1';
-const { planFor, mergeHooksJson, hookEntriesChanged } = await import('../index.mjs');
+const { detectInstalled, handEdited, hookEntriesChanged, managedHash, mergeHooksJson, planFor } = await import('../index.mjs');
 const { clientHeaders, runHeaders } = await import('../hook.mjs');
 
 const homes = [];
@@ -139,4 +139,85 @@ test('installer engine resolution: the base travels with its token, never with a
     assert.deepEqual(resolveInstallApi({ env: {}, home: h, harness: 'kiro', token: null }), {
         api: 'https://private.example', from: 'saved credentials',
     });
+});
+
+test('Antigravity named-map hooks.json merges under valorbrain, preserves sibling hooks and detects hand edits', () => {
+    const h = home();
+    const hooksPath = join(h, '.gemini', 'config', 'hooks.json');
+    mkdirSync(join(h, '.gemini', 'config'), { recursive: true });
+    const existing = JSON.stringify({
+        herdr: {
+            PreInvocation: [{ type: 'command', command: "bash '/root/.gemini/config/herdr-agent-state.sh' pre", timeout: 10 }],
+        },
+        valorbrain: {
+            Stop: [{ type: 'command', command: '/usr/local/bin/my-valorbrain-notify.sh', timeout: 5 }],
+        },
+    }, null, 2);
+    writeFileSync(hooksPath, existing);
+
+    const rendered = JSON.stringify({
+        valorbrain: {
+            SessionStart: [{ type: 'command', command: `${HOOK} session-start --harness=antigravity`, timeout: 10 }],
+            PreInvocation: [{ type: 'command', command: `${HOOK} prompt --harness=antigravity`, timeout: 10 }],
+            Stop: [{ type: 'command', command: `${HOOK} stop --harness=antigravity`, timeout: 10 }],
+        },
+    }, null, 2);
+
+    const manifest = {
+        harness: 'antigravity',
+        artifacts: [{ kind: 'hooks', path: '~/.gemini/config/hooks.json', label: 'lifecycle hooks (hooks.json)', strategy: 'write', contents: rendered }],
+    };
+
+    // Install merges only into valorbrain, preserving sibling `herdr` and user's own hook inside `valorbrain`.
+    const c1 = planFor(manifest, 'vbm_t', h, false)[0];
+    assert.equal(c1.error, undefined);
+    const installed = JSON.parse(c1.after);
+    assert.equal(installed.herdr.PreInvocation[0].command, "bash '/root/.gemini/config/herdr-agent-state.sh' pre");
+    assert.deepEqual(installed.valorbrain.Stop.map((e) => e.command), [
+        '/usr/local/bin/my-valorbrain-notify.sh',
+        `${HOOK} stop --harness=antigravity`,
+    ]);
+    assert.equal(installed.valorbrain.PreInvocation[0].command, `${HOOK} prompt --harness=antigravity`);
+
+    // Reinstall is idempotent and hookEntriesChanged ignores formatting-only or sibling edits.
+    writeFileSync(hooksPath, c1.after);
+    const c2 = planFor(manifest, 'vbm_t', h, false)[0];
+    assert.equal(c2.changed, false);
+    assert.equal(hookEntriesChanged({ before: existing, after: c1.after }), true);
+    assert.equal(hookEntriesChanged({ before: JSON.stringify(installed, null, 4), after: c1.after }), false);
+
+    // Hand-edit tracking: editing `herdr` is NOT a hand edit of ValorBrain; editing our hook IS.
+    const written = { [hooksPath]: managedHash(manifest.artifacts[0], hooksPath, c1.after) };
+    const siblingEdited = structuredClone(installed);
+    siblingEdited.herdr.Stop = [{ type: 'command', command: 'bash /tmp/other.sh', timeout: 5 }];
+    assert.equal(handEdited({ artifact: manifest.artifacts[0], path: hooksPath, before: JSON.stringify(siblingEdited, null, 2), changed: true }, written), false);
+    const oursEdited = structuredClone(installed);
+    oursEdited.valorbrain.Stop[1].command += ' --custom';
+    assert.equal(handEdited({ artifact: manifest.artifacts[0], path: hooksPath, before: JSON.stringify(oursEdited, null, 2), changed: true }, written), true);
+
+    // --remove drops only connect entries, keeping both `herdr` and user's hook inside `valorbrain`.
+    const rm1 = JSON.parse(mergeHooksJson(c1.after, rendered, true));
+    assert.equal(rm1.herdr.PreInvocation[0].command, "bash '/root/.gemini/config/herdr-agent-state.sh' pre");
+    assert.equal(rm1.valorbrain.SessionStart, undefined);
+    assert.equal(rm1.valorbrain.PreInvocation, undefined);
+    assert.deepEqual(rm1.valorbrain.Stop.map((e) => e.command), ['/usr/local/bin/my-valorbrain-notify.sh']);
+
+    // When valorbrain has no user entries left, --remove deletes the empty `valorbrain` bucket cleanly.
+    const onlyOurs = mergeHooksJson(JSON.stringify({ herdr: installed.herdr }), rendered, false);
+    const rm2 = JSON.parse(mergeHooksJson(onlyOurs, rendered, true));
+    assert.equal(rm2.valorbrain, undefined);
+    assert.deepEqual(rm2.herdr, installed.herdr);
+});
+
+test('detectInstalled finds antigravity (~/.gemini/config) and devin (~/.config/devin) without false-positiving Gemini CLI', () => {
+    const geminiOnly = home();
+    mkdirSync(join(geminiOnly, '.gemini'), { recursive: true });
+    assert.deepEqual(detectInstalled(geminiOnly), ['gemini-cli']);
+
+    const withAgyAndDevin = home();
+    mkdirSync(join(withAgyAndDevin, '.gemini', 'config'), { recursive: true });
+    mkdirSync(join(withAgyAndDevin, '.config', 'devin'), { recursive: true });
+    const found = detectInstalled(withAgyAndDevin);
+    assert.ok(found.includes('antigravity'));
+    assert.ok(found.includes('devin'));
 });

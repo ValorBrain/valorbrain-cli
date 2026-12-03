@@ -35,7 +35,7 @@ function api(handlers = {}) {
     return { calls, fetchImpl };
 }
 
-const HARNESSES = ['claude-code', 'codex', 'kiro', 'gemini-cli', 'cursor', 'grok'];
+const HARNESSES = ['claude-code', 'codex', 'kiro', 'gemini-cli', 'cursor', 'grok', 'antigravity', 'devin'];
 function withCreds(h) {
     for (const harness of HARNESSES) writeCreds(h, { api: 'https://api.example', token: 'vbm_secret', harness });
     return h;
@@ -58,6 +58,13 @@ test('dialect comes from the payload before the file that invoked us', () => {
     assert.equal(detectDialect({ hook_event_name: 'stop' }, { CURSOR_VERSION: '2.1' }, 'claude-code'), 'cursor');
     assert.equal(detectDialect({ conversation_id: 'c', generation_id: 'g' }, {}, 'claude-code'), 'cursor');
     assert.equal(detectDialect({ hookEventName: 'stop', stopHookActive: false }, {}, 'cursor'), 'grok');
+    assert.equal(detectDialect({ hookEventName: 'SessionStart', conversationId: 'c1', artifactDirectoryPath: '/a' }, {}, 'antigravity'), 'antigravity');
+    assert.equal(detectDialect({ hookEventName: 'PreInvocation', invocationNum: 0, lastUserInput: 'hi' }, {}, ''), 'antigravity');
+    assert.equal(detectDialect({ hookEventName: 'Stop', executionNum: 0, terminationReason: 'NO_TOOL_CALL', continuationActive: false }, {}, ''), 'antigravity');
+    assert.equal(detectDialect({}, {}, 'agy'), 'antigravity');
+    assert.equal(detectDialect({}, {}, 'antigravity-cli'), 'antigravity');
+    assert.equal(detectDialect({ hook_event_name: 'UserPromptSubmit' }, {}, 'devin'), 'claude');
+    assert.equal(detectDialect({}, {}, 'devin-cli'), 'claude');
     assert.equal(detectDialect({ hook_event_name: 'AfterAgent' }, {}, ''), 'gemini');
     assert.equal(detectDialect({}, { GEMINI_SESSION_ID: 's' }, 'claude-code'), 'gemini');
     assert.equal(detectDialect({ hook_event_name: 'agentSpawn' }, {}, ''), 'kiro');
@@ -76,6 +83,13 @@ test('context rendering per dialect', () => {
     assert.equal(renderContext('claude', 'prompt', ''), '');
     assert.equal(JSON.parse(renderContext('gemini', 'prompt', 'CTX')).hookSpecificOutput.hookEventName, 'BeforeAgent');
     assert.equal(renderContext('gemini', 'prompt', ''), '{}');
+    assert.deepEqual(JSON.parse(renderContext('antigravity', 'session_start', 'CTX')), {
+        injectSteps: [{ systemMessage: { systemMessage: 'CTX' } }],
+    });
+    assert.deepEqual(JSON.parse(renderContext('antigravity', 'prompt', 'CTX')), {
+        injectSteps: [{ systemMessage: { systemMessage: 'CTX' } }],
+    });
+    assert.equal(renderContext('antigravity', 'prompt', ''), '{}');
     assert.deepEqual(JSON.parse(renderContext('cursor', 'session_start', 'CTX')), { additional_context: 'CTX' });
     assert.equal(renderContext('cursor', 'prompt', 'CTX'), '{}');
     assert.equal(renderContext('kiro', 'prompt', 'CTX'), 'CTX');
@@ -95,9 +109,11 @@ test('checkpoint rendering per dialect', () => {
     assert.deepEqual(JSON.parse(renderCheckpoint('grok', 'CUE')), { decision: 'block', reason: 'CUE' });
     assert.deepEqual(JSON.parse(renderCheckpoint('kiro', 'CUE')), { decision: 'block', reason: 'CUE' });
     assert.deepEqual(JSON.parse(renderCheckpoint('gemini', 'CUE')), { decision: 'deny', reason: 'CUE' });
+    assert.deepEqual(JSON.parse(renderCheckpoint('antigravity', 'CUE')), { decision: 'continue', reason: 'CUE' });
     assert.deepEqual(JSON.parse(renderCheckpoint('cursor', 'CUE')), { followup_message: 'CUE' });
     assert.equal(renderCheckpoint('text', 'CUE'), '');
     assert.equal(renderSilentStop('gemini'), '{}');
+    assert.equal(renderSilentStop('antigravity'), '{}');
     assert.equal(renderSilentStop('claude'), '');
     assert.match(fallbackCue('mcp_valorbrain_'), /`mcp_valorbrain_memory_store`/);
 });
@@ -457,6 +473,11 @@ test('credentials are keyed by the canonical harness id (aliases resolve)', () =
     assert.equal(readCreds(h, 'gemini-cli').token, 'vbm_gem');
     assert.equal(resolveCredentials({ argv: [], env: {}, home: h, harness: 'gemini-cli' }).token, 'vbm_gem');
     assert.equal(JSON.parse(readFileSync(join(h, '.valorbrain', 'connect.json'), 'utf-8')).harnesses['gemini-cli'].token, 'vbm_gem');
+    writeCreds(h, { api: 'https://api.example', token: 'vbm_agy', harness: 'agy' });
+    assert.equal(readCreds(h, 'antigravity').token, 'vbm_agy');
+    assert.equal(readCreds(h, 'antigravity-cli').token, 'vbm_agy');
+    writeCreds(h, { api: 'https://api.example', token: 'vbm_dev', harness: 'devin-cli' });
+    assert.equal(readCreds(h, 'devin').token, 'vbm_dev');
 });
 
 test('no session id: stop never checkpoints (a directory cannot tell runs from sessions)', async () => {
@@ -484,4 +505,105 @@ test('long prompts are truncated to the engine limit before sending', async () =
     const fake = api({ '/api/v1/hooks/cue': () => ({ context: 'ok', policy: DEFAULT_POLICY }) });
     await run(['prompt', '--harness=claude-code'], { h, fake, payload: { hook_event_name: 'UserPromptSubmit', session_id: 'big', prompt: 'x'.repeat(100_000) } });
     assert.equal(fake.calls[0].body.prompt.length, 8_000);
+});
+
+test('antigravity: SessionStart + PreInvocation gates recall to invocation 0, Stop checkpoints on NO_TOOL_CALL and never loops', async () => {
+    const h = withCreds(home());
+    const fake = api({
+        '/api/v1/hooks/cue': (body) => {
+            if (body.event === 'stop') return { ok: true, checkpoint: { text: 'SAVE_MEM', version: '1' }, policy: DEFAULT_POLICY };
+            return { ok: true, context: `ctx:${body.event}:${body.prompt || ''}`, policy: DEFAULT_POLICY };
+        },
+    });
+    const common = {
+        conversationId: 'conv-agy-1',
+        rootConversationId: 'conv-agy-1',
+        workspacePaths: ['/proj'],
+        cwd: '/proj',
+        artifactDirectoryPath: '/home/u/.gemini/antigravity-cli/brain/conv-agy-1',
+    };
+
+    // 1. SessionStart injects via injectSteps.systemMessage.systemMessage.
+    const ss = await run(['session-start', '--harness=antigravity'], {
+        h, fake, now: T0,
+        payload: { ...common, hookEventName: 'SessionStart', lastUserInput: 'how do we deploy?' },
+    });
+    assert.equal(ss.code, 0);
+    assert.deepEqual(JSON.parse(ss.out), { injectSteps: [{ systemMessage: { systemMessage: 'ctx:session_start:' } }] });
+    assert.equal(fake.calls[0].body.session_id, 'conv-agy-1');
+    assert.equal(fake.calls[0].body.harness, 'antigravity');
+
+    // 2. PreInvocation invocationNum 0 queries cue once; invocationNum 1 and 2 are silent '{}' with 0 network calls.
+    const p0 = await run(['prompt', '--harness=antigravity'], {
+        h, fake, now: T0 + 1_000,
+        payload: { ...common, hookEventName: 'PreInvocation', invocationNum: 0, initialNumSteps: 1, lastUserInput: 'how do we deploy?' },
+    });
+    assert.deepEqual(JSON.parse(p0.out), { injectSteps: [{ systemMessage: { systemMessage: 'ctx:prompt:how do we deploy?' } }] });
+    assert.equal(fake.calls.length, 2);
+    assert.equal(fake.calls[1].body.prompt, 'how do we deploy?');
+
+    for (const n of [1, 2]) {
+        const pn = await run(['prompt', '--harness=antigravity'], {
+            h, fake, now: T0 + (n + 1) * 1_000,
+            payload: { ...common, hookEventName: 'PreInvocation', invocationNum: n, initialNumSteps: n * 3, lastUserInput: 'how do we deploy?' },
+        });
+        assert.equal(pn.out, '{}');
+    }
+    assert.equal(fake.calls.length, 2, 'tool-loop follow-up invocations cost zero requests');
+
+    // 3. Non-normal termination reasons and subagent Stops never count or checkpoint.
+    for (const reason of ['USER_CANCELED', 'ERROR', 'MAX_INVOCATIONS']) {
+        const bad = await run(['stop', '--harness=antigravity'], {
+            h, fake, now: T0 + 2 * MIN,
+            payload: { ...common, hookEventName: 'Stop', executionNum: 0, terminationReason: reason, continuationActive: false },
+        });
+        assert.equal(bad.out, '{}');
+    }
+    const subStop = await run(['stop', '--harness=antigravity'], {
+        h, fake, now: T0 + 15 * MIN,
+        payload: { ...common, conversationId: 'sub-1', rootConversationId: 'conv-agy-1', hookEventName: 'Stop', executionNum: 0, terminationReason: 'NO_TOOL_CALL', continuationActive: false },
+    });
+    assert.equal(subStop.out, '{}');
+
+    // 4. Three genuine NO_TOOL_CALL turns past min_interval trigger a single checkpoint (`decision: continue`).
+    const stopOk = { ...common, hookEventName: 'Stop', executionNum: 0, terminationReason: 'NO_TOOL_CALL', continuationActive: false };
+    assert.equal((await run(['stop', '--harness=antigravity'], { h, fake, now: T0 + 3 * MIN, payload: stopOk })).out, '{}');
+    assert.equal((await run(['stop', '--harness=antigravity'], { h, fake, now: T0 + 6 * MIN, payload: stopOk })).out, '{}');
+    const cp = await run(['stop', '--harness=antigravity'], { h, fake, now: T0 + 11 * MIN, payload: stopOk });
+    assert.deepEqual(JSON.parse(cp.out), { decision: 'continue', reason: 'SAVE_MEM' });
+    const callsBeforeCont = fake.calls.length;
+
+    // 5. During the Stop-hook continuation, PreInvocation (same lastUserInput) skips cue and Stop (continuationActive: true) stays silent.
+    const contPre = await run(['prompt', '--harness=antigravity'], {
+        h, fake, now: T0 + 11 * MIN + 500,
+        payload: { ...common, hookEventName: 'PreInvocation', invocationNum: 0, lastUserInput: 'how do we deploy?' },
+    });
+    assert.equal(contPre.out, '{}');
+    assert.equal(fake.calls.length, callsBeforeCont, 'continuation PreInvocation must not re-query memory');
+
+    const contStop = await run(['stop', '--harness=antigravity'], {
+        h, fake, now: T0 + 11 * MIN + 5_000,
+        payload: { ...common, hookEventName: 'Stop', executionNum: 1, terminationReason: 'NO_TOOL_CALL', continuationActive: true },
+    });
+    assert.equal(contStop.out, '{}');
+
+    // 6. A new user prompt runs recall again cleanly.
+    const nextTurn = await run(['prompt', '--harness=antigravity'], {
+        h, fake, now: T0 + 12 * MIN,
+        payload: { ...common, hookEventName: 'PreInvocation', invocationNum: 0, lastUserInput: 'now check staging' },
+    });
+    assert.deepEqual(JSON.parse(nextTurn.out), { injectSteps: [{ systemMessage: { systemMessage: 'ctx:prompt:now check staging' } }] });
+});
+
+test('devin: speaks Claude-compatible JSON envelopes with harness=devin', async () => {
+    const h = withCreds(home());
+    const fake = api({ '/api/v1/hooks/cue': () => ({ ok: true, context: '<vault-context>devin</vault-context>', policy: DEFAULT_POLICY }) });
+    const r = await run(['prompt', '--harness=devin'], {
+        h, fake, payload: { hook_event_name: 'UserPromptSubmit', session_id: 'dev-1', prompt: 'status?' },
+    });
+    assert.equal(r.code, 0);
+    assert.deepEqual(JSON.parse(r.out), {
+        hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: '<vault-context>devin</vault-context>' },
+    });
+    assert.equal(fake.calls[0].body.harness, 'devin');
 });
