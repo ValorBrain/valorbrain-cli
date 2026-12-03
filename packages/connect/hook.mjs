@@ -663,13 +663,71 @@ function writeCaps(home, api, patch) {
 
 // ─── network ─────────────────────────────────────────────────────────────────
 
-async function postCue(api, token, body, timeoutMs, fetchImpl, headers = {}) {
-    const res = await fetchImpl(`${api}/api/v1/hooks/cue`, {
+const TRANSIENT_GATEWAY_STATUSES = new Set([502, 503, 504, 521, 522, 524]);
+const HOOK_RETRY_DELAYS_MS = [200, 500];
+const HOOK_RETRY_MIN_REMAINING_MS = 450;
+
+function isTransientNetworkError(err) {
+    if (!err || err.name === 'AbortError' || err.name === 'TimeoutError') return false;
+    const code = err?.cause?.code || err?.code || '';
+    if (
+        code === 'ECONNREFUSED' ||
+        code === 'ECONNRESET' ||
+        code === 'EPIPE' ||
+        code === 'ETIMEDOUT' ||
+        code === 'UND_ERR_SOCKET' ||
+        code === 'UND_ERR_CONNECT_TIMEOUT' ||
+        code === 'UND_ERR_HEADERS_TIMEOUT'
+    ) {
+        return true;
+    }
+    return err.name === 'TypeError' && /fetch failed|network|socket|closed|terminated/i.test(String(err.message || ''));
+}
+
+function defaultSleep(ms) {
+    return new Promise((r) => setTimeout(r, ms));
+}
+
+/**
+ * Budget-aware retry for transient gateway blips (502/503/504/52x during an
+ * engine restart or edge hiccup) and transport resets. Never retries 4xx, 500,
+ * timeouts, or deterministic client errors (e.g. malformed header values), and
+ * never exceeds the caller's total timeout budget.
+ */
+async function fetchWithTransientRetry(url, init, timeoutMs, fetchImpl, sleepImpl = defaultSleep) {
+    const deadline = Date.now() + timeoutMs;
+    for (let attempt = 0; ; attempt++) {
+        const remaining = deadline - Date.now();
+        const attemptTimeout = Math.max(100, remaining);
+        let res;
+        try {
+            res = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(attemptTimeout) });
+        } catch (e) {
+            const left = deadline - Date.now();
+            if (isTransientNetworkError(e) && attempt < HOOK_RETRY_DELAYS_MS.length && left >= HOOK_RETRY_MIN_REMAINING_MS) {
+                const wait = Math.min(HOOK_RETRY_DELAYS_MS[attempt], Math.floor(left / 3));
+                await sleepImpl(wait);
+                continue;
+            }
+            throw e;
+        }
+        const left = deadline - Date.now();
+        if (TRANSIENT_GATEWAY_STATUSES.has(res.status) && attempt < HOOK_RETRY_DELAYS_MS.length && left >= HOOK_RETRY_MIN_REMAINING_MS) {
+            try { await res.body?.cancel?.(); } catch { /* ignore */ }
+            const wait = Math.min(HOOK_RETRY_DELAYS_MS[attempt], Math.floor(left / 3));
+            await sleepImpl(wait);
+            continue;
+        }
+        return res;
+    }
+}
+
+async function postCue(api, token, body, timeoutMs, fetchImpl, headers = {}, sleepImpl = defaultSleep) {
+    const res = await fetchWithTransientRetry(`${api}/api/v1/hooks/cue`, {
         method: 'POST',
         headers: { ...headers, 'content-type': 'application/json', authorization: `Bearer ${token}` },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(timeoutMs),
-    });
+    }, timeoutMs, fetchImpl, sleepImpl);
     let json = null;
     try { json = await res.json(); } catch { /* non-JSON body */ }
     return { status: res.status, json };
@@ -680,10 +738,9 @@ async function postCue(api, token, body, timeoutMs, fetchImpl, headers = {}) {
  * initialize handshake, a single POST with the `_meta` envelope). Fallback for
  * engines that predate the cue endpoint.
  */
-export async function callTool(api, token, name, args, timeoutMs, fetchImpl, clientVersion = '0.6.0', headers = {}) {
-    const res = await fetchImpl(`${api}/mcp`, {
+export async function callTool(api, token, name, args, timeoutMs, fetchImpl, clientVersion = '0.6.0', headers = {}, sleepImpl = defaultSleep) {
+    const res = await fetchWithTransientRetry(`${api}/mcp`, {
         method: 'POST',
-        signal: AbortSignal.timeout(timeoutMs),
         headers: {
             ...headers,
             'content-type': 'application/json',
@@ -704,7 +761,7 @@ export async function callTool(api, token, name, args, timeoutMs, fetchImpl, cli
                 },
             },
         }),
-    });
+    }, timeoutMs, fetchImpl, sleepImpl);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = await res.text();
     const payload = text.startsWith('{') ? text : (text.split('\n').find((l) => l.startsWith('data:')) || '').slice(5).trim();
@@ -714,8 +771,8 @@ export async function callTool(api, token, name, args, timeoutMs, fetchImpl, cli
     return parsed.result;
 }
 
-async function legacyContext(api, token, message, timeoutMs, fetchImpl, clientVersion, headers = {}) {
-    const result = await callTool(api, token, 'memory_prepare', { message, fast_mode: true }, timeoutMs, fetchImpl, clientVersion, headers);
+async function legacyContext(api, token, message, timeoutMs, fetchImpl, clientVersion, headers = {}, sleepImpl = defaultSleep) {
+    const result = await callTool(api, token, 'memory_prepare', { message, fast_mode: true }, timeoutMs, fetchImpl, clientVersion, headers, sleepImpl);
     return (result?.content || []).map((c) => c?.text).filter(Boolean).join('\n').trim();
 }
 
@@ -806,6 +863,7 @@ export async function runHook(argv, deps = {}) {
     const home = deps.home ?? env.HOME ?? '';
     const now = deps.now ?? Date.now();
     const fetchImpl = deps.fetchImpl ?? ((u, i) => fetch(u, i));
+    const sleepImpl = deps.sleep ?? defaultSleep;
     const out = deps.out ?? ((s) => process.stdout.write(s + '\n'));
     const errOut = deps.err ?? ((s) => process.stderr.write(`[valorbrain] ${s}\n`));
     const clientVersion = deps.clientVersion ?? '0.6.0';
@@ -846,7 +904,7 @@ export async function runHook(argv, deps = {}) {
     const hostedHeaders = () => (hosted ??= { ...clientHeaders(home, harness || dialect, CLIENT_VERSION, env), ...runInfo() });
     /** POST the cue; a `client_pin` naming another version starts a detached heal (deps.onPinHint). */
     const sendCue = async (body) => {
-        const r = await postCue(creds.api, creds.token, body, requestTimeoutMs(event, env), fetchImpl, hostedHeaders());
+        const r = await postCue(creds.api, creds.token, body, requestTimeoutMs(event, env), fetchImpl, hostedHeaders(), sleepImpl);
         if (r.json?.client_pin && typeof deps.onPinHint === 'function') {
             try { deps.onPinHint(r.json.client_pin); } catch { /* fail-open */ }
         }
@@ -961,7 +1019,7 @@ export async function runHook(argv, deps = {}) {
                 }
             }
             if (!served) {
-                context = await legacyContext(creds.api, creds.token, (prompt || 'session start').slice(0, 8_000), timeoutMs, fetchImpl, clientVersion, hostedHeaders());
+                context = await legacyContext(creds.api, creds.token, (prompt || 'session start').slice(0, 8_000), timeoutMs, fetchImpl, clientVersion, hostedHeaders(), sleepImpl);
             }
         } catch (e) {
             failure = `${event}: ${e?.name === 'TimeoutError' ? 'timed out' : e?.message || 'request failed'}`;
@@ -1706,6 +1764,7 @@ export async function uploadTranscript(argv, deps = {}) {
     const env = deps.env ?? process.env;
     const home = deps.home ?? env.HOME ?? '';
     const fetchImpl = deps.fetchImpl ?? ((u, i) => fetch(u, i));
+    const sleepImpl = deps.sleep ?? defaultSleep;
     const now = deps.now ?? Date.now();
     const arg = (name) => argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3) || '';
     const harness = canonicalHarness(arg('harness'));
@@ -1729,14 +1788,13 @@ export async function uploadTranscript(argv, deps = {}) {
     for (const hook of ['episode-extractor', 'decision-extractor']) {
         let status = 0;
         try {
-            const res = await fetchImpl(`${creds.api}/api/v1/hooks/run`, {
+            const res = await fetchWithTransientRetry(`${creds.api}/api/v1/hooks/run`, {
                 method: 'POST',
                 // The detached uploader has no payload: only a person's main
                 // session uploads, so the run kind is only the operator's env.
                 headers: { ...clientHeaders(home, harness, CLIENT_VERSION, env), ...runHeaders('', env), 'content-type': 'application/json', authorization: `Bearer ${creds.token}` },
                 body: JSON.stringify({ hook, input, transcript }),
-                signal: AbortSignal.timeout(TRANSCRIPT_REQUEST_TIMEOUT_MS),
-            });
+            }, TRANSCRIPT_REQUEST_TIMEOUT_MS, fetchImpl, deps.sleep ?? defaultSleep);
             status = res.status;
             let json = null;
             try { json = JSON.parse(await res.text()); } catch { /* not JSON */ }
