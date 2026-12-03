@@ -10,7 +10,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isRetryableMcpRequest, isTransientGatewayStatus, isConnectionRefused } from "../lib/mcp-proxy.js";
+import { isRetryableMcpRequest, isTransientGatewayStatus, isConnectionRefused, learnSafeTools } from "../lib/mcp-proxy.js";
 import { api } from "../lib/api.js";
 import { runHook, uploadTranscript, callTool, writeCreds } from "../packages/connect/hook.mjs";
 process.env.VALORBRAIN_CONNECT_NO_MAIN = "1";
@@ -290,4 +290,72 @@ test("connect hooks: postCue and uploadTranscript recover from transient 502 wit
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test("mcp-proxy: tools/list without annotations keeps the read-only fallback; mental_models is never replayed", () => {
+  // mental_models create/update/remove/refresh write (engine WRITE_TOOLS).
+  assert.equal(isRetryableMcpRequest({ method: "tools/call", params: { name: "mental_models" } }, new Set(), false), false);
+
+  // Default /mcp profile: tools/list carries no annotations.
+  const safe = learnSafeTools([
+    { name: "memory_retrieve" },
+    { name: "memory_store" },
+    { name: "mental_models" },
+    { name: "custom_unannotated" },
+  ], new Set());
+  assert.equal(isRetryableMcpRequest({ method: "tools/call", params: { name: "memory_retrieve" } }, safe, true), true);
+  assert.equal(isRetryableMcpRequest({ method: "tools/call", params: { name: "memory_store" } }, safe, true), false);
+  assert.equal(isRetryableMcpRequest({ method: "tools/call", params: { name: "mental_models" } }, safe, true), false);
+  assert.equal(isRetryableMcpRequest({ method: "tools/call", params: { name: "custom_unannotated" } }, safe, true), false);
+
+  // A declaration beats the fallback, both ways.
+  const declared = learnSafeTools([
+    { name: "memory_retrieve", annotations: { readOnlyHint: false, idempotentHint: false } },
+    { name: "custom_ro", annotations: { readOnlyHint: true } },
+  ], new Set(["memory_retrieve"]));
+  assert.equal(declared.has("memory_retrieve"), false);
+  assert.equal(declared.has("custom_ro"), true);
+});
+
+test("connect hooks: hooks/run is replayed only when nothing reached the server (no 524, no reset after send)", async () => {
+  const home = freshHome();
+  writeCreds(home, { api: "https://api.example", token: VBM, harness: "claude-code" });
+  const sleep = async () => {};
+  const transcriptPath = join(home, "t.jsonl");
+  writeFileSync(transcriptPath, "{\"role\":\"user\",\"content\":\"hello\"}\n");
+  const hookOf = (init) => JSON.parse(init.body).hook;
+
+  async function run(session, firstFailure) {
+    const calls = new Map();
+    const done = await uploadTranscript(["--harness=claude-code", `--session=${session}`, `--transcript=${transcriptPath}`], {
+      env: {},
+      home,
+      sleep,
+      fetchImpl: async (_url, init) => {
+        const hook = hookOf(init);
+        const n = (calls.get(hook) || 0) + 1;
+        calls.set(hook, n);
+        if (n === 1) return firstFailure();
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      },
+    });
+    return { calls, done };
+  }
+
+  // 524: the edge gave up while the origin kept extracting. No replay.
+  const r524 = await run("s-524", () => new Response("524", { status: 524 }));
+  assert.equal(r524.calls.get("episode-extractor"), 1);
+
+  // Reset after the body was sent: the run may be going. No replay.
+  const reset = await run("s-reset", () => {
+    throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
+  });
+  assert.equal(reset.calls.get("episode-extractor"), 1);
+
+  // Connection refused: nothing ran. Replayed, and the upload completes.
+  const refused = await run("s-refused", () => {
+    throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+  });
+  assert.equal(refused.calls.get("episode-extractor"), 2);
+  assert.deepEqual(refused.done, ["episode-extractor", "decision-extractor"]);
 });

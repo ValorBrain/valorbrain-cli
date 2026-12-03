@@ -664,6 +664,12 @@ function writeCaps(home, api, patch) {
 // ─── network ─────────────────────────────────────────────────────────────────
 
 const TRANSIENT_GATEWAY_STATUSES = new Set([502, 503, 504, 521, 522, 524]);
+// /api/v1/hooks/run runs the LLM extractors server-side for up to minutes. A
+// 524 (edge gave up, origin still running) or a reset after the body was sent
+// means the first run may still be going: replaying it pays the extraction
+// twice and races the session cursor. Same policy as the engine's hosted
+// bridge for this endpoint (src/harness/omp-bridge-hosted.ts).
+const HOOK_RUN_RETRY_STATUSES = new Set([502, 503, 504, 521, 522]);
 const HOOK_RETRY_DELAYS_MS = [200, 500];
 const HOOK_RETRY_MIN_REMAINING_MS = 450;
 
@@ -684,6 +690,17 @@ function isTransientNetworkError(err) {
     return err.name === 'TypeError' && /fetch failed|network|socket|closed|terminated/i.test(String(err.message || ''));
 }
 
+// Failures that happen before the request reaches the server: nothing ran, so
+// a replay cannot duplicate work.
+function isPreSendNetworkError(err) {
+    if (!err || err.name === 'AbortError' || err.name === 'TimeoutError') return false;
+    const code = err?.cause?.code || err?.code || '';
+    return code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EAI_AGAIN' || code === 'UND_ERR_CONNECT_TIMEOUT';
+}
+
+const DEFAULT_RETRY_POLICY = { statuses: TRANSIENT_GATEWAY_STATUSES, isRetryableError: isTransientNetworkError };
+const HOOK_RUN_RETRY_POLICY = { statuses: HOOK_RUN_RETRY_STATUSES, isRetryableError: isPreSendNetworkError };
+
 function defaultSleep(ms) {
     return new Promise((r) => setTimeout(r, ms));
 }
@@ -694,7 +711,7 @@ function defaultSleep(ms) {
  * timeouts, or deterministic client errors (e.g. malformed header values), and
  * never exceeds the caller's total timeout budget.
  */
-async function fetchWithTransientRetry(url, init, timeoutMs, fetchImpl, sleepImpl = defaultSleep) {
+async function fetchWithTransientRetry(url, init, timeoutMs, fetchImpl, sleepImpl = defaultSleep, policy = DEFAULT_RETRY_POLICY) {
     const deadline = Date.now() + timeoutMs;
     for (let attempt = 0; ; attempt++) {
         const remaining = deadline - Date.now();
@@ -704,7 +721,7 @@ async function fetchWithTransientRetry(url, init, timeoutMs, fetchImpl, sleepImp
             res = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(attemptTimeout) });
         } catch (e) {
             const left = deadline - Date.now();
-            if (isTransientNetworkError(e) && attempt < HOOK_RETRY_DELAYS_MS.length && left >= HOOK_RETRY_MIN_REMAINING_MS) {
+            if (policy.isRetryableError(e) && attempt < HOOK_RETRY_DELAYS_MS.length && left >= HOOK_RETRY_MIN_REMAINING_MS) {
                 const wait = Math.min(HOOK_RETRY_DELAYS_MS[attempt], Math.floor(left / 3));
                 await sleepImpl(wait);
                 continue;
@@ -712,7 +729,7 @@ async function fetchWithTransientRetry(url, init, timeoutMs, fetchImpl, sleepImp
             throw e;
         }
         const left = deadline - Date.now();
-        if (TRANSIENT_GATEWAY_STATUSES.has(res.status) && attempt < HOOK_RETRY_DELAYS_MS.length && left >= HOOK_RETRY_MIN_REMAINING_MS) {
+        if (policy.statuses.has(res.status) && attempt < HOOK_RETRY_DELAYS_MS.length && left >= HOOK_RETRY_MIN_REMAINING_MS) {
             try { await res.body?.cancel?.(); } catch { /* ignore */ }
             const wait = Math.min(HOOK_RETRY_DELAYS_MS[attempt], Math.floor(left / 3));
             await sleepImpl(wait);
@@ -1794,7 +1811,7 @@ export async function uploadTranscript(argv, deps = {}) {
                 // session uploads, so the run kind is only the operator's env.
                 headers: { ...clientHeaders(home, harness, CLIENT_VERSION, env), ...runHeaders('', env), 'content-type': 'application/json', authorization: `Bearer ${creds.token}` },
                 body: JSON.stringify({ hook, input, transcript }),
-            }, TRANSCRIPT_REQUEST_TIMEOUT_MS, fetchImpl, deps.sleep ?? defaultSleep);
+            }, TRANSCRIPT_REQUEST_TIMEOUT_MS, fetchImpl, deps.sleep ?? defaultSleep, HOOK_RUN_RETRY_POLICY);
             status = res.status;
             let json = null;
             try { json = JSON.parse(await res.text()); } catch { /* not JSON */ }
