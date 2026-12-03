@@ -454,7 +454,25 @@ export async function fetchManifest(api, harness, { launcher = false } = {}) {
   // `subagent=1` (FB-0427): this client serves `hook subagent-start`, so the engine may add the SubagentStart hook
   // of Claude Code and Codex to the manifest. An engine that predates it ignores the parameter.
   const url = `${api.replace(/\/$/, "")}/setup/artifacts?agent=${encodeURIComponent(harness)}&hooks=${HOOK_PROTOCOL}${launcher ? "&client=launcher" : ""}&subagent=1`;
-  const res = await fetch(url, { headers: { accept: "application/json" } });
+  const retryDelays = [250, 750];
+  let res;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      res = await fetch(url, { headers: { accept: "application/json" } });
+    } catch (e) {
+      if (attempt < retryDelays.length && e?.name !== "AbortError" && e?.name !== "TimeoutError") {
+        await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+        continue;
+      }
+      throw e;
+    }
+    if ((res.status === 502 || res.status === 503 || res.status === 504 || res.status === 521 || res.status === 522 || res.status === 524) && attempt < retryDelays.length) {
+      try { await res.body?.cancel?.(); } catch { /* ignore */ }
+      await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+      continue;
+    }
+    break;
+  }
   if (!res.ok) throw new Error(`${url} → HTTP ${res.status}`);
   // Verified before anything is planned, so an unsigned or tampered manifest
   // never reaches planFor — install, --remove, --status and self-heal alike.
