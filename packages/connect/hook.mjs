@@ -48,7 +48,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** This package's version. Also its directory name under ~/.valorbrain/bin/connect/. */
-export const CLIENT_VERSION = '0.13.1';
+export const CLIENT_VERSION = '0.14.0';
 
 export const HOOK_PROTOCOL = 2;
 export const DEFAULT_API = 'https://valorbrain-api.valor.digital';
@@ -386,6 +386,8 @@ const EVENT_ALIASES = {
     'context-surfacing': 'prompt',
     'memory-prepare': 'prompt',
     stop: 'stop',
+    // FB-0427: Claude Code and Codex SubagentStart (the worker starts with a clean context).
+    'subagent-start': 'subagent_start',
 };
 
 /** Legacy extraction hooks: served only when wired explicitly (they upload a transcript). */
@@ -443,6 +445,18 @@ const CLAUDE_CONTEXT_EVENTS = new Set(['SessionStart', 'UserPromptSubmit']);
 /** stdout for a context event. '' means print nothing. */
 export function renderContext(dialect, event, context, payload = {}) {
     const has = typeof context === 'string' && context.trim().length > 0;
+    if (event === 'subagent_start') {
+        // Only Claude Code and Codex hand a SubagentStart hook's output to the subagent, and neither lets the hook
+        // block it. Claude Code: hookSpecificOutput.additionalContext, `hookEventName` = "SubagentStart".
+        // Codex: plain text on stdout is added as developer context for the subagent. Nothing to say: no output.
+        if (!has) return '';
+        // The engine may cut its block in the middle of an emoji, leaving half a surrogate pair: JSON escapes it as
+        // \ud83d and the harness parses a string that is not well formed. Node >= 20 has toWellFormed (engines says >= 18).
+        const block = context.toWellFormed?.() ?? context;
+        if (dialect === 'claude') return JSON.stringify({ hookSpecificOutput: { hookEventName: 'SubagentStart', additionalContext: block } });
+        if (dialect === 'codex') return block;
+        return '';
+    }
     switch (dialect) {
         case 'claude':
         case 'codex': {
@@ -768,6 +782,19 @@ function readPrompt(p) {
 }
 
 /**
+ * `text` with the credential taken out: the whole token, and each piece of it between control characters (an error
+ * that quotes a malformed header value may cut it there). Pieces under 8 characters are left alone: they would also
+ * eat ordinary words.
+ */
+export function redactToken(text, token) {
+    let out = String(text);
+    if (typeof token !== 'string' || !token) return out;
+    const pieces = token.split(/[\u0000-\u001f\u007f]+/).filter((p) => p.length >= 8);
+    for (const secret of [token, ...pieces].sort((a, b) => b.length - a.length)) out = out.split(secret).join('<token>');
+    return out;
+}
+
+/**
  * Run one hook. Returns the exit code (always 0 — silence is the failure mode).
  *
  * `deps` makes it testable and lets the installer plug in its self-heal:
@@ -780,7 +807,7 @@ export async function runHook(argv, deps = {}) {
     const now = deps.now ?? Date.now();
     const fetchImpl = deps.fetchImpl ?? ((u, i) => fetch(u, i));
     const out = deps.out ?? ((s) => process.stdout.write(s + '\n'));
-    const err = deps.err ?? ((s) => process.stderr.write(`[valorbrain] ${s}\n`));
+    const errOut = deps.err ?? ((s) => process.stderr.write(`[valorbrain] ${s}\n`));
     const clientVersion = deps.clientVersion ?? '0.6.0';
     const payload = deps.payload && typeof deps.payload === 'object' ? deps.payload : {};
 
@@ -792,6 +819,9 @@ export async function runHook(argv, deps = {}) {
 
     const creds = resolveCredentials({ argv, env, home, harness });
     const event = normalizeEvent(name);
+    // Every stderr line goes through here: the token travels in a header, and a malformed one (a control character
+    // in the middle) makes fetch throw a message that quotes the whole header value (`Headers.append: "Bearer ..."`).
+    const err = (s) => errOut(redactToken(s, creds.token));
 
     if (!creds.token) {
         // Not an error for the harness, but the user should be able to find out.
@@ -839,6 +869,38 @@ export async function runHook(argv, deps = {}) {
     if (!event) {
         await heal;
         return 0;
+    }
+
+    // ── subagent start (FB-0427) ──
+    // A subagent starts with a clean context: what session-start and prompt injected stays in its parent's
+    // conversation. The engine answers a short block of fixed size (the parent's open ledger with its origin line,
+    // a few recent decisions, how to record) in `context`. Stateless on purpose (no turn bookkeeping, no lock, no
+    // dedupe record: a subagent is not a turn of the session) and fail-open: a network failure, a timeout or an
+    // engine that does not know the event prints nothing and exits 0 — the subagent starts without it, never waits
+    // on us beyond the context budget.
+    if (event === 'subagent_start') {
+        const injectable = dialect === 'claude' || dialect === 'codex';
+        const caps0 = readCaps(home, creds.api);
+        const cueMissing = caps0.cue === false && typeof caps0.cueCheckedAt === 'number' && now - caps0.cueCheckedAt < CUE_UNSUPPORTED_TTL_MS;
+        let context = '';
+        if (injectable && !cueMissing) {
+            try {
+                const r = await sendCue({
+                    harness: harness || dialect,
+                    // The PARENT's session (both harnesses send it): the ledger the engine reads is the parent's.
+                    session_id: str(payload.session_id) || str(payload.sessionId) || null,
+                    event,
+                    ...(str(payload.agent_id) ? { agent_id: str(payload.agent_id) } : {}),
+                    ...(str(payload.agent_type) ? { agent_type: str(payload.agent_type) } : {}),
+                });
+                if (r.status >= 200 && r.status < 300) context = typeof r.json?.context === 'string' ? r.json.context : '';
+                else err(`${event}: HTTP ${r.status}`);
+            } catch (e) {
+                err(`${event}: ${e?.name === 'TimeoutError' ? 'timed out' : e?.message || 'request failed'}`);
+            }
+        }
+        await heal;
+        return emit(renderContext(dialect, event, context, payload));
     }
 
     const timeoutMs = requestTimeoutMs(event, env);
@@ -1746,7 +1808,7 @@ if (invokedDirectly()) {
     } else if (command === 'transcript-upload') {
         uploadTranscript(rest).catch(() => null).finally(() => process.exit(0));
     } else {
-        process.stderr.write('usage: node hook.mjs hook <session-start|prompt|stop> --harness=<id>\n');
+        process.stderr.write('usage: node hook.mjs hook <session-start|prompt|stop|subagent-start> --harness=<id>\n');
         process.exitCode = 2;
     }
 }

@@ -443,7 +443,7 @@ export function repairInstalledTomlMcp(home) {
 
 // ── plan / apply ────────────────────────────────────────────────────────────
 
-async function fetchManifest(api, harness, { launcher = false } = {}) {
+export async function fetchManifest(api, harness, { launcher = false } = {}) {
   // `hooks=2`: this client speaks hook protocol v2 (ADR-058). An engine that
   // predates it ignores the parameter and answers the v1 manifest, which this
   // client still serves (legacy names, `--token=` on the command line).
@@ -451,7 +451,9 @@ async function fetchManifest(api, harness, { launcher = false } = {}) {
   // (LAUNCHER_PLACEHOLDER, substituted in planFor) and the manifest names the
   // version, tarball and sha512 it runs. An engine that predates it answers
   // the npx manifest.
-  const url = `${api.replace(/\/$/, "")}/setup/artifacts?agent=${encodeURIComponent(harness)}&hooks=${HOOK_PROTOCOL}${launcher ? "&client=launcher" : ""}`;
+  // `subagent=1` (FB-0427): this client serves `hook subagent-start`, so the engine may add the SubagentStart hook
+  // of Claude Code and Codex to the manifest. An engine that predates it ignores the parameter.
+  const url = `${api.replace(/\/$/, "")}/setup/artifacts?agent=${encodeURIComponent(harness)}&hooks=${HOOK_PROTOCOL}${launcher ? "&client=launcher" : ""}&subagent=1`;
   const res = await fetch(url, { headers: { accept: "application/json" } });
   if (!res.ok) throw new Error(`${url} → HTTP ${res.status}`);
   // Verified before anything is planned, so an unsigned or tampered manifest

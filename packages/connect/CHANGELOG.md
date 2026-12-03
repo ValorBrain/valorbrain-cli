@@ -1,5 +1,42 @@
 # Changelog — @valorbrain/connect
 
+## 0.14.0 — 2026-12-02
+
+- **Hook `subagent-start` (FB-0427).** Um subagente começa com o contexto
+  limpo no Claude Code e no Codex: o que o `session-start` e o `prompt`
+  injetaram fica na conversa do pai. O novo comando
+  `hook subagent-start --harness=<id>` faz `POST /api/v1/hooks/cue` com
+  `event: "subagent_start"`, o `session_id` do **pai**, o `agent_id` e o
+  `agent_type` do payload, e imprime o bloco que o motor devolve (o ledger
+  aberto do pai com a linha `origin`, 2 a 3 decisões do assunto e a instrução
+  de gravar por nome; no máximo 1.500 caracteres, sem recall). Saída por
+  harness: Claude Code, `hookSpecificOutput.additionalContext` com
+  `hookEventName: "SubagentStart"`; Codex, texto puro no stdout (contexto de
+  desenvolvedor do subagente). Os outros harnesses não recebem contexto de um
+  início de subagente: não fazem pedido e não imprimem nada.
+  Sem estado (nem contagem de turno, nem lock, nem registro de dedupe) e
+  fail-open: falha de rede, timeout (o mesmo orçamento de 4 s dos momentos de
+  contexto, `VALORBRAIN_HOOK_TIMEOUT_MS` vale) ou erro do motor saem com
+  código 0 e sem contexto; o subagente começa do mesmo jeito.
+- **O manifesto pede `subagent=1`.** `GET /setup/artifacts` passa a levar
+  `&subagent=1` ao lado de `hooks=2`: é o connect dizendo que serve o hook.
+  Só então o motor põe o `SubagentStart` no manifesto do Claude Code e do
+  Codex; um motor que não conhece o parâmetro o ignora e o manifesto não
+  muda. O hook roda a versão fixada pelo manifesto: até o pin do motor chegar
+  a esta versão, o `subagent-start` do pin antigo é um no-op (sem saída,
+  código 0). Depende do PR do motor que entrega o evento `subagent_start`
+  (agentxagi/valorbrain#1443).
+- **O token nunca vai ao stderr.** Um token com caractere de controle no meio
+  (`\n`, NUL) faz o `fetch` lançar `Headers.append: "Bearer <token>" is an
+  invalid header value`, e o hook escrevia a mensagem inteira. Toda linha de
+  stderr dos hooks passa agora por `redactToken` (o token inteiro e cada pedaço
+  de 8 caracteres ou mais entre caracteres de controle viram `<token>`): vale
+  para `session-start`, `prompt`, `subagent-start` e `stop`.
+- **O bloco do `subagent-start` sai bem formado.** Se o motor cortar o bloco no
+  meio de um emoji, o substituto solto é trocado por U+FFFD (`toWellFormed`,
+  Node 20 ou mais; no 18 o bloco sai como veio) em vez de ir ao subagente como
+  `\ud83d` solto.
+
 ## 0.13.1 — 2026-12-01
 
 - **`grok -p` é run roteirizado.** O `HEADLESS_CLI` ganhou a entrada `grok`:
