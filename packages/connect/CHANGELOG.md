@@ -1,6 +1,6 @@
 # Changelog — @valorbrain/connect
 
-## Unreleased
+## 0.14.1 — 2026-12-03
 
 - **A instalação não reescreve mais o `settings.json` de quem tem "valorbrain"
   no caminho do HOME (FB-0493).** Até a 0.14.0, `planFor` e `managedHash`
