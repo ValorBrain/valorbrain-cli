@@ -224,7 +224,9 @@ const DETECT = {
   codex: ".codex",
   grok: ".grok",
   "gemini-cli": ".gemini",
+  antigravity: ".gemini/config",
   cursor: ".cursor",
+  devin: ".config/devin",
   omp: ".omp",
   hermes: ".hermes",
 };
@@ -1548,6 +1550,36 @@ function mergeHooksJson(existingRaw, renderedRaw, remove, { migrate = false } = 
   const rendered = JSON.parse(renderedRaw);
   const renderedHooks = rendered?.hooks;
   if (!renderedHooks || typeof renderedHooks !== "object") {
+    // Antigravity hooks.json: top-level named hook map `{ "<name>": { SessionStart: [...], ... } }`.
+    // Manage only our entries under `valorbrain`, preserving sibling top-level hooks (e.g. `herdr`).
+    const renderedBucket = rendered?.valorbrain;
+    if (renderedBucket && typeof renderedBucket === "object" && !Array.isArray(renderedBucket)) {
+      const bucket = existing.valorbrain && typeof existing.valorbrain === "object" && !Array.isArray(existing.valorbrain)
+        ? { ...existing.valorbrain }
+        : {};
+      if (migrate && !remove) {
+        for (const [event, entries] of Object.entries(bucket)) {
+          if (!Array.isArray(entries)) continue;
+          const kept = withoutSelfHosted(entries);
+          if (kept.length > 0) bucket[event] = kept;
+          else delete bucket[event];
+        }
+      }
+      for (const [event, entries] of Object.entries(renderedBucket)) {
+        const kept = Array.isArray(bucket[event])
+          ? bucket[event].filter((e) => !isConnectHookEntry(e))
+          : [];
+        if (remove) {
+          if (kept.length > 0) bucket[event] = kept;
+          else delete bucket[event];
+          continue;
+        }
+        bucket[event] = [...kept, ...(Array.isArray(entries) ? entries : [])];
+      }
+      if (Object.keys(bucket).length > 0) existing.valorbrain = bucket;
+      else delete existing.valorbrain;
+      return JSON.stringify(existing, null, 2);
+    }
     return JSON.stringify(rendered, null, 2);
   }
   if (!existing.hooks || typeof existing.hooks !== "object") existing.hooks = {};
@@ -1670,13 +1702,24 @@ function ourHookEntries(raw) {
   const cfg = JSON.parse(raw);
   const hooks = cfg?.hooks;
   if (Array.isArray(hooks)) return JSON.stringify(hooks.filter(isOurHookEntry)); // Kiro v1 file
-  if (!hooks || typeof hooks !== "object") return "";
-  const out = {};
-  for (const [event, entries] of Object.entries(hooks)) {
-    const mine = Array.isArray(entries) ? entries.filter(isOurHookEntry) : [];
-    if (mine.length) out[event] = mine;
+  if (hooks && typeof hooks === "object") {
+    const out = {};
+    for (const [event, entries] of Object.entries(hooks)) {
+      const mine = Array.isArray(entries) ? entries.filter(isOurHookEntry) : [];
+      if (mine.length) out[event] = mine;
+    }
+    return JSON.stringify(out);
   }
-  return JSON.stringify(out);
+  const named = cfg?.valorbrain;
+  if (named && typeof named === "object" && !Array.isArray(named)) {
+    const out = {};
+    for (const [event, entries] of Object.entries(named)) {
+      const mine = Array.isArray(entries) ? entries.filter(isOurHookEntry) : [];
+      if (mine.length) out[event] = mine;
+    }
+    return Object.keys(out).length > 0 ? JSON.stringify({ valorbrain: out }) : "";
+  }
+  return "";
 }
 
 /**
@@ -1813,7 +1856,7 @@ async function main() {
     }
     const ids = args.harnesses.length > 0 ? args.harnesses.map(canonicalHarness) : Object.keys(listCreds(home));
     if (ids.length === 0) {
-      console.error("No connected agent in ~/.valorbrain/connect.json — name one: --harness claude-code|codex|gemini-cli|kiro|cursor|grok|opencode|hermes");
+      console.error("No connected agent in ~/.valorbrain/connect.json — name one: --harness claude-code|codex|gemini-cli|antigravity|kiro|cursor|devin|grok|opencode|hermes");
       return 2;
     }
     for (const id of ids) {
@@ -2600,7 +2643,7 @@ function hookEntriesChanged(change) {
 
 // Pure pieces the tests exercise (node --test test/). Importing this module for
 // them sets VALORBRAIN_CONNECT_NO_MAIN so the dispatch below does not run.
-export { hookEntriesChanged, managedHash, mergeHooksJson, planFor };
+export { detectInstalled, hookEntriesChanged, managedHash, mergeHooksJson, planFor };
 
 // ─── dispatch ────────────────────────────────────────────────────────────────
 

@@ -17,7 +17,7 @@ const T0 = Date.parse('2026-10-16T12:00:00Z');
 const homes = [];
 process.on('exit', () => { for (const h of homes) rmSync(h, { recursive: true, force: true }); });
 
-const HARNESSES = ['claude-code', 'codex', 'kiro', 'gemini-cli', 'cursor', 'grok', 'omp', 'hermes'];
+const HARNESSES = ['claude-code', 'codex', 'kiro', 'gemini-cli', 'cursor', 'grok', 'antigravity', 'devin', 'omp', 'hermes'];
 function home() {
     const h = mkdtempSync(join(tmpdir(), 'vb-run-kind-'));
     homes.push(h);
@@ -82,6 +82,16 @@ test('omp: a print/json run is routine; a tui session sends no run kind', async 
     assert.equal(await promptRunKind('omp', { mode: 'json' }), 'routine');
     assert.equal(await promptRunKind('omp', { runMode: 'tui' }), undefined);
     assert.equal(await promptRunKind('omp', {}), undefined);
+});
+
+test('antigravity: -p/--print/--prompt runs are routine; interactive agy and --print-timeout alone send none', async () => {
+    const agyPayload = { hookEventName: 'PreInvocation', conversationId: 'c1', invocationNum: 0, lastUserInput: 'status?' };
+    assert.equal(await promptRunKind('antigravity', agyPayload, { ancestors: ['/root/.local/bin/agy -p status?'] }), 'routine');
+    assert.equal(await promptRunKind('antigravity', agyPayload, { ancestors: ['agy --print-timeout 25s --print=status?'] }), 'routine');
+    assert.equal(await promptRunKind('antigravity', agyPayload, { ancestors: ['antigravity --prompt status?'] }), 'routine');
+    assert.equal(await promptRunKind('antigravity', agyPayload, { ancestors: ['/root/.local/bin/agy'] }), undefined);
+    assert.equal(await promptRunKind('antigravity', agyPayload, { ancestors: ['agy -i hello'] }), undefined);
+    assert.equal(await promptRunKind('antigravity', agyPayload, { ancestors: ['agy --print-timeout 25s'] }), undefined);
 });
 
 test('hermes: cron and scheduled/call sources are routine, webhook is pipeline; pieces of another run send none', async () => {

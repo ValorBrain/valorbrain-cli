@@ -101,7 +101,10 @@ function readJson(path) {
 const str = (v) => (typeof v === 'string' ? v.trim() : '');
 
 /** Engine adapter aliases (src/harness/adapters.ts) → canonical id. Credentials are keyed by the canonical id. */
-const HARNESS_ALIASES = { claude: 'claude-code', 'kiro-cli': 'kiro', gemini: 'gemini-cli', 'oh-my-pi': 'omp', ohmypi: 'omp', 'hermes-agent': 'hermes' };
+const HARNESS_ALIASES = {
+    claude: 'claude-code', 'kiro-cli': 'kiro', gemini: 'gemini-cli', 'oh-my-pi': 'omp', ohmypi: 'omp',
+    'hermes-agent': 'hermes', 'devin-cli': 'devin', agy: 'antigravity', 'antigravity-cli': 'antigravity',
+};
 export function canonicalHarness(name) {
     const n = str(name).toLowerCase();
     return HARNESS_ALIASES[n] ?? n;
@@ -410,21 +413,36 @@ const DIALECT_BY_HARNESS = {
     'gemini-cli': 'gemini', gemini: 'gemini',
     cursor: 'cursor',
     grok: 'grok',
+    devin: 'claude', 'devin-cli': 'claude',
+    antigravity: 'antigravity', agy: 'antigravity', 'antigravity-cli': 'antigravity',
     opencode: 'text', omp: 'text', hermes: 'text',
 };
 
 const GEMINI_EVENTS = /^(BeforeAgent|AfterAgent|BeforeModel|AfterModel|BeforeTool|AfterTool|BeforeToolSelection|PreCompress|SessionEnd|Notification)$/;
+const ANTIGRAVITY_EVENTS = /^(PreInvocation|PostInvocation)$/;
 
 /**
  * Which harness is calling. Structured signals only (fields, env), checked in
- * the order that disambiguates shared files: Cursor and Grok first because they
- * read other harnesses' files, then Gemini and Kiro by their event vocabulary,
- * then the `--harness` the installer wrote.
+ * the order that disambiguates shared files: Cursor, Antigravity and Grok first
+ * (Antigravity and Grok both send camelCase `hookEventName`, told apart by
+ * Antigravity's protojson fields), then Gemini and Kiro by their event
+ * vocabulary, then the `--harness` the installer wrote.
  */
 export function detectDialect(payload, env = {}, harness = '', format = '') {
     const p = payload && typeof payload === 'object' ? payload : {};
     const ev = typeof p.hook_event_name === 'string' ? p.hook_event_name : '';
+    const evCamel = typeof p.hookEventName === 'string' ? p.hookEventName : '';
     if (env.CURSOR_VERSION || typeof p.cursor_version === 'string' || (p.conversation_id && p.generation_id)) return 'cursor';
+    if (
+        ANTIGRAVITY_EVENTS.test(evCamel)
+        || 'conversationId' in p
+        || 'rootConversationId' in p
+        || 'invocationNum' in p
+        || 'continuationActive' in p
+        || 'artifactDirectoryPath' in p
+        || 'lastUserInput' in p
+        || 'terminationReason' in p
+    ) return 'antigravity';
     if (typeof p.hookEventName === 'string' || 'stopHookActive' in p || 'workspaceRoot' in p) return 'grok';
     if (env.GEMINI_SESSION_ID || env.GEMINI_PROJECT_DIR || GEMINI_EVENTS.test(ev)) return 'gemini';
     if (ev === 'agentSpawn' || ev === 'userPromptSubmit' || 'assistant_response' in p) return 'kiro';
@@ -473,6 +491,12 @@ export function renderContext(dialect, event, context, payload = {}) {
             const hookEventName = event === 'prompt' ? 'BeforeAgent' : 'SessionStart';
             return JSON.stringify({ hookSpecificOutput: { hookEventName, additionalContext: context } });
         }
+        case 'antigravity': {
+            // Antigravity parses stdout as JSON on exit 0: always print an object.
+            if (!has) return '{}';
+            const block = context.toWellFormed?.() ?? context;
+            return JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: block } }] });
+        }
         case 'cursor':
             // Only sessionStart can add context in Cursor.
             return has && event === 'session_start' ? JSON.stringify({ additional_context: context }) : '{}';
@@ -505,6 +529,8 @@ export function renderCheckpoint(dialect, cue, payload = {}) {
             return JSON.stringify({ followup_message: cue });
         case 'gemini':
             return JSON.stringify({ decision: 'deny', reason: cue });
+        case 'antigravity':
+            return JSON.stringify({ decision: 'continue', reason: cue });
         case 'text':
             return ''; // no continuation mechanism (OpenCode plugin, legacy text)
         default: // codex, kiro, grok
@@ -514,7 +540,7 @@ export function renderCheckpoint(dialect, cue, payload = {}) {
 
 /** stdout for "let the turn end". */
 export function renderSilentStop(dialect) {
-    return dialect === 'gemini' || dialect === 'cursor' ? '{}' : '';
+    return dialect === 'gemini' || dialect === 'cursor' || dialect === 'antigravity' ? '{}' : '';
 }
 
 /**
@@ -543,8 +569,9 @@ function stateDir(home) {
 
 export function sessionKey(dialect, payload, env = {}) {
     const p = payload && typeof payload === 'object' ? payload : {};
-    const sid = str(p.session_id) || str(p.sessionId) || str(p.conversation_id) || str(env.GEMINI_SESSION_ID);
-    const where = sid || `cwd:${str(p.cwd) || str(p.workspaceRoot) || str(env.CURSOR_PROJECT_DIR) || process.cwd()}`;
+    const sid = str(p.session_id) || str(p.sessionId) || str(p.conversation_id) || str(p.conversationId) || str(env.GEMINI_SESSION_ID);
+    const ws = Array.isArray(p.workspacePaths) ? str(p.workspacePaths[0]) : '';
+    const where = sid || `cwd:${str(p.cwd) || str(p.workspaceRoot) || ws || str(env.CURSOR_PROJECT_DIR) || process.cwd()}`;
     return createHash('sha256').update(`${dialect}\n${where}`).digest('hex').slice(0, 24);
 }
 
@@ -556,6 +583,7 @@ function freshState(now) {
         awaiting: false, awaitingAt: null,
         contextAt: null,
         lastStopId: null,
+        lastPrompt: null,
     };
 }
 
@@ -614,7 +642,7 @@ export function gcState(home, now = Date.now()) {
 /** This Stop follows a block (ours or anyone's) — never checkpoint it. */
 export function isContinuation(payload, state, now = Date.now()) {
     const p = payload || {};
-    if (p.stop_hook_active === true || p.stopHookActive === true) return true;
+    if (p.stop_hook_active === true || p.stopHookActive === true || p.continuationActive === true) return true;
     return !!(state?.awaiting && typeof state.awaitingAt === 'number' && now - state.awaitingAt < AWAITING_TTL_MS);
 }
 
@@ -624,6 +652,10 @@ export function isGenuineCompletion(dialect, payload) {
     // Cursor's Stop and the OpenCode plugin's: 'completed' | 'aborted' | 'error'.
     if ((dialect === 'cursor' || dialect === 'text') && typeof p.status === 'string') return p.status === 'completed';
     if (dialect === 'grok' && typeof p.reason === 'string' && p.reason) return p.reason === 'end_turn';
+    // Antigravity's Stop: only NO_TOOL_CALL is a normal turn completion (not USER_CANCELED, ERROR, MAX_INVOCATIONS, …).
+    if (dialect === 'antigravity' && typeof p.terminationReason === 'string' && p.terminationReason) {
+        return p.terminationReason === 'NO_TOOL_CALL';
+    }
     return true;
 }
 
@@ -849,7 +881,7 @@ async function runExtraction(api, token, name, payload, fetchImpl, { withTranscr
 // ─── main ────────────────────────────────────────────────────────────────────
 
 function readPrompt(p) {
-    for (const k of ['prompt', 'user_prompt', 'userPrompt', 'message', 'query', 'text']) {
+    for (const k of ['prompt', 'user_prompt', 'userPrompt', 'lastUserInput', 'message', 'query', 'text']) {
         if (typeof p?.[k] === 'string' && p[k].trim()) return p[k];
     }
     return '';
@@ -983,14 +1015,29 @@ export async function runHook(argv, deps = {}) {
     const state = loadState(home, key, now);
     const caps = readCaps(home, creds.api);
     const cueKnownMissing = caps.cue === false && typeof caps.cueCheckedAt === 'number' && now - caps.cueCheckedAt < CUE_UNSUPPORTED_TTL_MS;
-    const sessionId = str(payload.session_id) || str(payload.sessionId) || str(payload.conversation_id) || str(env.GEMINI_SESSION_ID) || null;
+    const sessionId = str(payload.session_id) || str(payload.sessionId) || str(payload.conversation_id) || str(payload.conversationId) || str(env.GEMINI_SESSION_ID) || null;
     const base = { harness: harness || dialect, session_id: sessionId };
 
     // ── context moments ──
     if (event === 'session_start' || event === 'prompt') {
+        // Antigravity fires PreInvocation before EVERY model call in a turn
+        // (invocationNum is 0-based: 0 on turn start, 1..N on tool-loop follow-ups)
+        // and again at the start of a Stop-hook continuation with the same
+        // lastUserInput. Only invocation 0 of a fresh user turn queries memory
+        // and resets turn bookkeeping.
+        const antigravityFollowup = dialect === 'antigravity' && event === 'prompt' && (
+            (typeof payload.invocationNum === 'number' && payload.invocationNum > 0)
+            || (state.awaiting && typeof state.awaitingAt === 'number' && now - state.awaitingAt < AWAITING_TTL_MS
+                && str(payload.lastUserInput) && str(payload.lastUserInput) === str(state.lastPrompt))
+        );
+        if (antigravityFollowup) {
+            await heal;
+            return emit(renderContext(dialect, event, '', payload));
+        }
         if (event === 'prompt') {
             state.turnStartedAt = now;
             state.awaiting = false; // a new user prompt ends any pending continuation
+            if (dialect === 'antigravity') state.lastPrompt = readPrompt(payload);
         } else {
             gcState(home, now);
         }
@@ -1060,9 +1107,12 @@ export async function runHook(argv, deps = {}) {
     try { kickTranscriptUpload({ env, home, now, harness, dialect, payload, sessionId, key, state, deps, ancestors }); } catch { /* fail-open */ }
     // Opt-out: VALORBRAIN_CHECKPOINT, then this harness's `checkpoint` in
     // connect.json (the engine has its own switch for everyone). And headless
-    // runs: an SDK-driven Claude Code session's final message is somebody's
-    // program output, never a place for a checkpoint.
-    if (!checkpointEnabled(home, harness, env) || /^sdk/i.test(str(env.CLAUDE_CODE_ENTRYPOINT))) {
+    // runs / Antigravity subagents: an SDK-driven Claude Code session's final
+    // message or a subagent's return to its parent is never a place for a checkpoint.
+    const antigravitySubagent = dialect === 'antigravity'
+        && str(payload.rootConversationId) && str(payload.conversationId)
+        && str(payload.rootConversationId) !== str(payload.conversationId);
+    if (!checkpointEnabled(home, harness, env) || /^sdk/i.test(str(env.CLAUDE_CODE_ENTRYPOINT)) || antigravitySubagent) {
         await heal;
         return emit(silent);
     }
@@ -1715,6 +1765,12 @@ const HEADLESS_CLI = {
     grok: {
         entry: (t) => ['grok', 'agent'].includes(baseName(t)) || /^grok-(?:linux|macos|darwin)-(?:x86_64|aarch64|arm64)$/.test(baseName(t)),
         headless: (args) => args.some((a) => GROK_SINGLE_TURN.test(a)),
+    },
+    // Antigravity CLI (`agy --help`, 1.5.22): `-p`/`--print`/`--prompt` runs a
+    // single prompt non-interactively (distinct from `--prompt-interactive` / `--print-timeout`).
+    antigravity: {
+        entry: (t) => ['agy', 'antigravity'].includes(baseName(t)),
+        headless: (args) => args.some((a) => /^(?:-p|--print|--prompt)(?:=|$)/.test(a)),
     },
 };
 
