@@ -1,5 +1,27 @@
 # Changelog — @valorbrain/connect
 
+## 0.15.0 — 2026-12-04
+
+- **Antigravity (`agy`) como harness com hooks (#57).** A detecção passa a
+  reconhecer `~/.gemini/config` (Antigravity) e `~/.config/devin` (Devin). O
+  `hooks.json` do Antigravity é um mapa nomeado: a instalação grava só o grupo
+  `"valorbrain"` (`SessionStart`, `PreInvocation`, `Stop`) e preserva os
+  grupos vizinhos (até a 0.14.1 o arquivo era reescrito inteiro e os hooks de
+  outras ferramentas sumiam). O cliente de hook ganha o dialeto `antigravity`:
+  contexto por `systemMessage`, checkpoint no `Stop` com
+  `{"decision":"continue","reason":…}`, saída silenciosa `{}`, chave de sessão
+  por `conversationId` e `workspacePaths`, follow-up do `PreInvocation` só a
+  partir da segunda invocação (`invocationNum` começa em 0), subagente
+  (`rootConversationId` diferente) ignorado e `agy -p|--print|--prompt`
+  tratado como headless.
+- **Retry de falha transitória do gateway onde repetir é seguro (FB-0477,
+  #56).** `hooks/cue` e as chamadas de ferramenta repetem até 2 vezes (200 ms
+  e 500 ms, dentro do orçamento total do timeout) em 502, 503, 504, 521, 522,
+  524 e queda de conexão. O envio do transcript para `hooks/run`, que roda
+  extração no servidor, só repete em 502, 503, 504, 521, 522 e em falha antes
+  do envio; 524 e reset depois do envio não repetem, para não pagar a
+  extração duas vezes.
+
 ## 0.14.1 — 2026-12-03
 
 - **A instalação não reescreve mais o `settings.json` de quem tem "valorbrain"
