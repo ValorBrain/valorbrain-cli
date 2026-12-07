@@ -2324,10 +2324,15 @@ function manifestHookProtocol(manifest) {
 }
 
 /** Declara no engine o que este harness tem. Fail-open; sem token não faz nada. */
-async function declareContract(api, token, harness, home, manifest) {
+async function declareContract(api, token, harness, home, manifest, { version } = {}) {
   if (!token || !harness) return;
   try {
     const m = manifest ?? (await fetchManifest(api, harness));
+    // FB-0516: after a successful self-heal the pre-heal process still sends
+    // POST /api/v1/runtimes/register; passing the newly installed version from
+    // current.json ensures both the install:* row (via X-ValorBrain-Client) and
+    // the harness row (via plugin_version) immediately reflect the healed pin.
+    const declaredVersion = typeof version === "string" && version.trim() ? version.trim() : CLIENT_VERSION;
     const host = (() => {
       try {
         return hostname();
@@ -2337,19 +2342,20 @@ async function declareContract(api, token, harness, home, manifest) {
     })();
     await fetch(`${api.replace(/\/$/, "")}/api/v1/runtimes/register`, {
       method: "POST",
-      headers: { ...clientHeaders(home, harness), "content-type": "application/json", authorization: `Bearer ${token}` },
+      headers: { ...clientHeaders(home, harness, declaredVersion), "content-type": "application/json", authorization: `Bearer ${token}` },
       body: JSON.stringify({
         runtime_key: `${harness}:${host}:${home}`,
         agent_platform: harness,
         display_name: `connect (${harness})`,
         hostname: host,
-        plugin_version: CLIENT_VERSION,
+        plugin_version: declaredVersion,
         capabilities: {
           harness,
           contract_version: installedContractVersion(m, home),
           connector: "connect",
           self_heal: true,
           hook_protocol: manifestHookProtocol(m),
+          ...(declaredVersion !== CLIENT_VERSION ? { healed_from: CLIENT_VERSION, healed_to: declaredVersion } : {}),
         },
       }),
       signal: AbortSignal.timeout(DECLARE_TIMEOUT_MS),
@@ -2624,7 +2630,18 @@ async function maybeSelfHeal(api, token, harness, home, credsSource = null, engi
         try { unlinkSync(p); } catch { /* fail-open */ }
       }
     }
-    await declareContract(api, token, id, home, manifest);
+    // FB-0516: when this harness runs through the launcher (verified on disk by
+    // recordHookClients, or omp/hermes bridges), declare current.json's version
+    // so post-heal register immediately updates agent_runtimes and clears behind_since.
+    const usesLauncher =
+      Boolean(launcher) &&
+      !codexNeedsReinstall &&
+      !mcpOnly &&
+      (Object.values(readHealState(home).hook_clients?.[id] || {}).some((uses) => uses.includes("launcher")) ||
+        id === "omp" ||
+        id === "hermes");
+    const declaredVersion = usesLauncher ? (readCurrent(home)?.version || CLIENT_VERSION) : CLIENT_VERSION;
+    await declareContract(api, token, id, home, manifest, { version: declaredVersion });
   } catch {
     /* fail-open */
   }

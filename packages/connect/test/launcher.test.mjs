@@ -94,7 +94,7 @@ function stubEngine() {
         let body = '';
         req.on('data', (c) => { body += c; });
         req.on('end', () => {
-            state.requests.push({ path: u.pathname, search: u.search, headers: req.headers });
+            state.requests.push({ path: u.pathname, search: u.search, headers: req.headers, body });
             const url = `http://127.0.0.1:${server.address().port}`;
             if (u.pathname === '/setup/artifacts') {
                 const launcher = u.searchParams.get('client') === 'launcher';
@@ -260,6 +260,15 @@ test('update A → B: tarball checked against the signed sha512, current.json sw
     assert.equal(readCurrent(h).version, NEXT);
     assert.equal(readCurrent(h).integrity, integrityOf(state.tarballs[NEXT]));
     assert.deepEqual(watched.map(sha), before, 'no harness config file changed');
+    // FB-0516: the post-heal runtimes/register sent by the pre-heal process declares NEXT
+    // (from current.json) in both X-ValorBrain-Client and plugin_version — without waiting
+    // for a subsequent hook event from the new client.
+    const postHealReg = state.requests.filter((q) => q.path === '/api/v1/runtimes/register').at(-1);
+    assert.equal(postHealReg.headers['x-valorbrain-client'], `connect/${NEXT}`);
+    const postHealBody = JSON.parse(postHealReg.body);
+    assert.equal(postHealBody.plugin_version, NEXT);
+    assert.equal(postHealBody.capabilities.healed_from, CLIENT_VERSION);
+    assert.equal(postHealBody.capabilities.healed_to, NEXT);
     // The next hook runs B: its requests say so.
     writeHealState(h, { ...readHealState(h), lastHealAt: Date.now() });
     const r = await launch(h, url, ['hook', 'prompt', '--harness=claude-code'], { stdin: PAYLOAD });
@@ -278,6 +287,9 @@ test('update refused: integrity mismatch, a pin below 0.11, a tag — nothing in
     await launch(h, url, ['heal', '--harness=claude-code']);
     assert.equal(readCurrent(h).version, CLIENT_VERSION);
     assert.equal(existsSync(join(h, '.valorbrain', 'bin', 'connect', NEXT)), false);
+    const refusedReg = state.requests.filter((q) => q.path === '/api/v1/runtimes/register').at(-1);
+    assert.equal(refusedReg.headers['x-valorbrain-client'], `connect/${CLIENT_VERSION}`);
+    assert.equal(JSON.parse(refusedReg.body).plugin_version, CLIENT_VERSION);
     assert.match(readFileSync(join(h, '.valorbrain', 'connect.log'), 'utf-8'), /update to 0\.11\.9 not applied — tarball integrity mismatch/);
     server.close();
     for (const bad of ['0.10.1', 'latest', '^0.11.0', '0.11', '']) assert.equal(launcherPin(bad), null, bad);
