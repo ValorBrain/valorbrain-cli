@@ -102,6 +102,15 @@ _HOOK_TRANSCRIPT_MAX_BYTES = 8 * 1024 * 1024
 _HOOK_TIMEOUT = 30  # seconds — fast hooks (bootstrap, lifecycle)
 _CONTEXT_SURFACING_TIMEOUT = 90  # seconds — retrieval hook can take ~60s on bench tenants
 _REST_TIMEOUT = 5.0  # seconds — padrão das chamadas REST
+_TRANSIENT_GATEWAY_STATUSES = frozenset({502, 503, 504, 521, 522, 524})
+_TRANSIENT_RETRY_DELAYS = (0.2, 0.5)
+_SAFE_RETRY_POST_PATHS = frozenset({
+    "/api/v1/hooks/cue",
+    "/api/v1/memory/prepare",
+    "/api/v1/memory/retrieve",
+    "/retrieve",
+    "/search",
+})
 # As tools de busca (retrieve, similar, working_context) esperam mais: o POST
 # /retrieve da produção levou 6,2 s na consulta do FB-0216, e com o teto de 5 s
 # o plugin desistia com o engine no ar (FB-0216, FB-0226).
@@ -817,6 +826,15 @@ def _rest_call(port: int, method: str, path: str,
         except json.JSONDecodeError as e:
             return _fail("decode", f"resposta 2xx que não é JSON: {e}")
 
+    bare_path = path.split("?", 1)[0]
+    idempotent = method == "GET" or bare_path in _SAFE_RETRY_POST_PATHS
+    retry_delays = _TRANSIENT_RETRY_DELAYS
+    deadline = time.monotonic() + float(timeout)
+
+    def _is_conn_refused(exc: Exception) -> bool:
+        msg = str(exc)
+        return "Connection refused" in msg or "ECONNREFUSED" in msg or "Errno 111" in msg
+
     try:
         import httpx
     except ImportError:
@@ -825,57 +843,91 @@ def _rest_call(port: int, method: str, path: str,
         import urllib.request
         import urllib.error
         url = f"{base}{path}"
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(body).encode() if body else None,
-            headers=headers,
-            method=method,
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return _ok(resp.read().decode())
-        except urllib.error.HTTPError as e:
-            try:
-                detail = e.read().decode()[:200]
-            except Exception:
-                detail = ""
-            kind = _error_kind(e.code)
-            return _fail(kind, detail or str(e), e.code)
-        except (TimeoutError, socket.timeout) as e:
-            # Solto (sem URLError em volta) só sai da leitura da resposta: a
-            # conexão abriu. Timeout de conexão (ou do envio da requisição) vem
-            # dentro de URLError, abaixo. O urllib não separa as fases: aqui a
-            # conexão também espera o teto inteiro.
-            return _fail("timeout", f"{type(e).__name__}: {e}")
-        except (urllib.error.URLError, Exception) as e:
-            return _fail("transport", str(e))
-
-    try:
-        # Teto maior (tools de busca, hooks, register) vale para a resposta; a
-        # conexão fica em até 5 s, e ninguém atendendo falha rápido (FB-0216).
-        client = httpx.Client(timeout=httpx.Timeout(timeout, connect=min(timeout, _REST_TIMEOUT)))
-        if method == "GET":
-            resp = client.get(f"{base}{path}", headers=headers)
-        else:
-            resp = client.post(
-                f"{base}{path}",
-                json=body or {},
+        for attempt in range(len(retry_delays) + 1):
+            remaining = max(0.2, deadline - time.monotonic())
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode() if body else None,
                 headers=headers,
+                method=method,
             )
-    except (httpx.ReadTimeout, httpx.WriteTimeout) as e:
-        # Conectou, mas o engine não respondeu dentro do teto (FB-0216).
-        return _fail("timeout", f"{type(e).__name__}: {e}")
-    except Exception as e:
-        # Ninguém respondeu: conexão recusada, DNS, timeout de conexão.
-        return _fail("transport", f"{type(e).__name__}: {e}")
+            try:
+                with urllib.request.urlopen(req, timeout=remaining) as resp:
+                    return _ok(resp.read().decode())
+            except urllib.error.HTTPError as e:
+                try:
+                    detail = e.read().decode()[:200]
+                except Exception:
+                    detail = ""
+                if (
+                    idempotent
+                    and e.code in _TRANSIENT_GATEWAY_STATUSES
+                    and attempt < len(retry_delays)
+                    and (deadline - time.monotonic()) >= 0.45
+                ):
+                    time.sleep(min(retry_delays[attempt], (deadline - time.monotonic()) / 3.0))
+                    continue
+                kind = _error_kind(e.code)
+                return _fail(kind, detail or str(e), e.code)
+            except (TimeoutError, socket.timeout) as e:
+                return _fail("timeout", f"{type(e).__name__}: {e}")
+            except (urllib.error.URLError, Exception) as e:
+                if (
+                    (_is_conn_refused(e) or idempotent)
+                    and attempt < len(retry_delays)
+                    and (deadline - time.monotonic()) >= 0.45
+                ):
+                    time.sleep(min(retry_delays[attempt], (deadline - time.monotonic()) / 3.0))
+                    continue
+                return _fail("transport", str(e))
 
-    status = resp.status_code
-    if status >= 400:
-        return _fail(_error_kind(status), resp.text[:200], status)
-    try:
-        return _ok(resp.text)
-    except Exception as e:
-        return _fail("decode", f"{type(e).__name__}: {e}", status)
+    for attempt in range(len(retry_delays) + 1):
+        remaining = max(0.2, deadline - time.monotonic())
+        try:
+            # Teto maior (tools de busca, hooks, register) vale para a resposta; a
+            # conexão fica em até 5 s, e ninguém atendendo falha rápido (FB-0216).
+            client = httpx.Client(timeout=httpx.Timeout(remaining, connect=min(remaining, _REST_TIMEOUT)))
+            try:
+                if method == "GET":
+                    resp = client.get(f"{base}{path}", headers=headers)
+                else:
+                    resp = client.post(
+                        f"{base}{path}",
+                        json=body or {},
+                        headers=headers,
+                    )
+            finally:
+                client.close()
+        except (httpx.ReadTimeout, httpx.WriteTimeout) as e:
+            # Conectou, mas o engine não respondeu dentro do teto (FB-0216).
+            return _fail("timeout", f"{type(e).__name__}: {e}")
+        except Exception as e:
+            # Ninguém respondeu: conexão recusada, DNS, timeout de conexão.
+            if (
+                (_is_conn_refused(e) or idempotent)
+                and attempt < len(retry_delays)
+                and (deadline - time.monotonic()) >= 0.45
+            ):
+                time.sleep(min(retry_delays[attempt], (deadline - time.monotonic()) / 3.0))
+                continue
+            return _fail("transport", f"{type(e).__name__}: {e}")
+
+        status = resp.status_code
+        if (
+            idempotent
+            and status in _TRANSIENT_GATEWAY_STATUSES
+            and attempt < len(retry_delays)
+            and (deadline - time.monotonic()) >= 0.45
+        ):
+            time.sleep(min(retry_delays[attempt], (deadline - time.monotonic()) / 3.0))
+            continue
+        if status >= 400:
+            return _fail(_error_kind(status), resp.text[:200], status)
+        try:
+            return _ok(resp.text)
+        except Exception as e:
+            return _fail("decode", f"{type(e).__name__}: {e}", status)
+    return _fail("transport", "exhausted transient retries")
 
 
 def _extract_context(hook_output: str) -> str:
