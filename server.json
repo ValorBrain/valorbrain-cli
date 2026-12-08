@@ -8,13 +8,13 @@
     "source": "github"
   },
   "websiteUrl": "https://docs.valorbrain.com.br",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@valorbrain/cli",
-      "version": "0.2.3",
+      "version": "0.3.0",
       "transport": {
         "type": "stdio"
       },
