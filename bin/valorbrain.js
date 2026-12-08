@@ -14,9 +14,11 @@
 import { cmdInit } from "../lib/cmd-init.js";
 import { cmdAdd, cmdSearch, cmdList, cmdForget } from "../lib/cmd-memory.js";
 import { cmdStatus, cmdIdentify } from "../lib/cmd-status.js";
+import { cmdSchema, cmdDiscover } from "../lib/cmd-surface.js";
 import { runMcpProxy } from "../lib/mcp-proxy.js";
 import { parseArgv, describeSurface } from "../lib/args.js";
 import { CliError, EXIT } from "../lib/errors.js";
+import { formatJson } from "../lib/output.js";
 import { DEFAULT_REST_URL, DEFAULT_MCP_URL } from "../lib/config.js";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
@@ -40,9 +42,11 @@ Commands:
        [--sensitivity public|internal|private|company_confidential]
   search <query>                             Search memories [--collection --limit <1-100>]
        [--mode auto|keyword|semantic|hybrid]
-  forget <docid>                             Forget a memory (it stops appearing in search)
+  forget <docid> [--dry-run]                 Forget a memory (it stops appearing in search)
   list                                       List collections
   status                                     Local config + remote health
+  schema <tool|cmd|feature|error>            Print compact Shape and contract for one entry
+  discover [query] [--kind ...]              Search commands, MCP tools, governance flags, and error codes
   mcp [--token vbm_… | --token-file <path>]  Bridge stdio MCP clients to the hosted MCP server
                                              (default token: mcp_token from the config, or VALORBRAIN_MCP_TOKEN)
   help                                       This help (help --json: the whole surface)
@@ -107,7 +111,7 @@ async function main(argv) {
       return;
     }
     if (parsed.globals["--help"] || parsed.command === null || parsed.command === "help") {
-      console.log(json ? JSON.stringify(helpJson(), null, 2) : HELP);
+      console.log(json ? formatJson(helpJson()) : HELP);
       return;
     }
     switch (parsed.command) {
@@ -118,6 +122,8 @@ async function main(argv) {
       case "forget":   return await cmdForget(parsed, ctx);
       case "list":     return await cmdList(parsed, ctx);
       case "status":   return await cmdStatus(parsed, ctx);
+      case "schema":   return await cmdSchema(parsed, ctx);
+      case "discover": return await cmdDiscover(parsed, ctx);
       case "mcp":      return await runMcpProxy(parsed);
     }
   } catch (e) {
