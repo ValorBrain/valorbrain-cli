@@ -1,5 +1,16 @@
 # Changelog — @valorbrain/connect
 
+## 0.15.1 — 2026-12-08
+
+- **Reportar a versão instalada pós-heal no `runtimes/register` (FB-0516, #59).**
+  Após um self-heal bem-sucedido, o processo `connect` anterior enviava a própria
+  versão antiga em `POST /api/v1/runtimes/register`, mantendo `agent_runtimes` e
+  `behind_since` desatualizados até o próximo evento de hook. Agora, quando o
+  harness roda via launcher (verificado em disco via `current.json`) ou bridges
+  `omp`/`hermes`, o registro envia a versão recém-instalada em
+  `X-ValorBrain-Client` e `plugin_version` (além de `capabilities.healed_from` e
+  `healed_to`).
+
 ## 0.15.0 — 2026-12-04
 
 - **Antigravity (`agy`) como harness com hooks (#57).** A detecção passa a
