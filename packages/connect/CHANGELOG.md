@@ -1,5 +1,13 @@
 # Changelog — @valorbrain/connect
 
+## 0.15.2 — 2026-12-11
+
+- **Hook rodado pelo Devin se identifica como Devin (FB-0542, #66).** Um hook
+  instalado para outro harness e executado pelo Devin CLI passa a reportar
+  `devin`, fica em silêncio quando o Devin já tem os próprios hooks do
+  ValorBrain e não envia transcript sob o opt-in de outro harness. Antes, a
+  sessão do Devin aparecia no time com o nome do harness dono do hook.
+
 ## 0.15.1 — 2026-12-08
 
 - **Reportar a versão instalada pós-heal no `runtimes/register` (FB-0516, #59).**
