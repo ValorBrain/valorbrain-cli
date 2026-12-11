@@ -927,10 +927,12 @@ export async function runHook(argv, deps = {}) {
 
     let ancestry;
     const ancestors = () => (ancestry ??= deps.ancestors ?? ancestorCommands({ spawnSyncImpl: deps.spawnSyncImpl }));
-    // A hook file is read by more programs than the one it was installed for (hostHarness). When that program
-    // has hooks of its own, this copy is the second one of the same turn: theirs answers, this one stays quiet.
-    const host = hostHarness(harness, env, ancestors);
-    if (host && ownHooksInstalled(home, host)) {
+    // A hook file is read by more programs than the one it was installed for (hookHost). When that program
+    // has a hook of its own for this moment, this copy is the second one of the same turn: theirs answers,
+    // this one stays quiet.
+    const hosting = hookHost(harness, env, ancestors);
+    const host = hosting === 'devin' ? 'devin' : '';
+    if (host && ownHookInstalled(home, host, name)) {
         return emit(event === 'stop' ? renderSilentStop(dialect) : renderContext(dialect, event, '', payload));
     }
     /** Who the engine is told is calling. Credentials, preferences and self-heal stay those of the install. */
@@ -1113,8 +1115,9 @@ export async function runHook(argv, deps = {}) {
     const silent = renderSilentStop(dialect);
     // Opt-in transcript upload (decision 18), before and independent of the
     // checkpoint switch. Only decides and spawns: the upload runs detached.
-    // Not from a hook another program runs: the opt-in was given for the sessions of the harness it was installed for.
-    try { if (!host) kickTranscriptUpload({ env, home, now, harness, dialect, payload, sessionId, key, state, deps, ancestors }); } catch { /* fail-open */ }
+    // Not from a hook another program runs, nor from one whose host could not be told (`unknown`): the opt-in
+    // was given for the sessions of the harness it was installed for, and a transcript is not sent on a guess.
+    try { if (hosting === '' || hosting === 'other') kickTranscriptUpload({ env, home, now, harness, dialect, payload, sessionId, key, state, deps, ancestors }); } catch { /* fail-open */ }
     // Opt-out: VALORBRAIN_CHECKPOINT, then this harness's `checkpoint` in
     // connect.json (the engine has its own switch for everyone). And headless
     // runs / Antigravity subagents: an SDK-driven Claude Code session's final
@@ -1749,39 +1752,73 @@ const baseName = (token) => token.split(/[\\/]/).pop().toLowerCase();
 // installed with `--harness=claude-code` told the engine, from inside a Devin
 // session, that Claude Code was running.
 
-/** Between a hook and the program that started it: a shell, `env`, our own launcher. */
+/**
+ * Between a hook and the program that started it: a shell, `env`, npm running an npx-era hook, our
+ * own launcher (by where the installer and npm put it, not by any file called hook.mjs).
+ */
 function hookWrapper(args) {
     const tokens = args.split(/\s+/).filter(Boolean);
     const first = baseName(tokens[0] ?? '');
-    if (['sh', 'bash', 'zsh', 'dash', 'fish', 'env'].includes(first)) return true;
-    return ['node', 'node.exe', 'bun'].includes(first) && tokens.some((t) => /(?:^|[\\/])connect[\\/](?:launcher|hook|index)\.mjs$/.test(t));
+    if (['sh', 'bash', 'zsh', 'dash', 'fish', 'env', 'npm', 'npx'].includes(first)) return true;
+    if (!['node', 'node.exe', 'bun'].includes(first)) return false;
+    return tokens.some((t) =>
+        /(?:^|[\\/])(?:\.valorbrain[\\/]bin[\\/]connect|@valorbrain[\\/]connect)[\\/](?:[^\\/]+[\\/])?(?:launcher|hook|index)\.mjs$/.test(t)
+        || /[\\/]npm[\\/]bin[\\/]np[mx]-cli\.js$/.test(t));
 }
 
 /**
- * The program really running this hook when it is not the one the hook was
- * installed for; '' otherwise. Devin only: by the variable it sets for hook
- * commands, then by the nearest program among the ancestors — a Claude Code
- * started inside a Devin session inherits the environment and is still Claude
- * Code. `ancestors` is called (one `ps`) only when the variable is there, and
- * Windows has no ancestors to read: there the hook stays what it was installed as.
+ * Devin's own process. Its executable is the first word of the command line (`devin`, `<path>/devin
+ * acp ...`); when a directory of the path has a space in it the first word is only a fragment, so the
+ * whole line is read too: `<path>/devin` with nothing or `acp` after it, and nothing that looks like an
+ * option before the name — another program with a path ending in `/devin` among its arguments is not Devin.
  */
-export function hostHarness(harness, env = {}, ancestors = () => []) {
+const DEVIN_COMMAND_LINE = /^(?:(?!\s-).)*?[\\/]devin(?:\.exe)?(?:\s+acp(?:\s|$)|\s*$)/i;
+const isDevinProcess = (args) => /^devin(?:\.exe)?$/.test(baseName(args.split(/\s+/)[0] ?? '')) || DEVIN_COMMAND_LINE.test(args);
+
+/**
+ * Who runs this hook, as far as it can be told:
+ *   ''        the program it was installed for (no sign of another one);
+ *   'devin'   Devin, running a hook installed for another harness;
+ *   'other'   Devin's variable is in the environment, but the nearest program is not Devin (a Claude Code
+ *             started inside a Devin session inherits the environment and is still Claude Code);
+ *   'unknown' the variable is there and the ancestors could not settle it (Windows, a failed `ps`, only
+ *             wrappers in sight).
+ * `ancestors` is called (one `ps`) only when the variable is there.
+ */
+export function hookHost(harness, env = {}, ancestors = () => []) {
     if (harness === 'devin' || !str(env.DEVIN_PROJECT_DIR)) return '';
     for (const args of ancestors()) {
-        if (baseName(args.split(/\s+/)[0] ?? '') === 'devin') return 'devin';
-        if (!hookWrapper(args)) return '';
+        if (isDevinProcess(args)) return 'devin';
+        if (!hookWrapper(args)) return 'other';
     }
-    return '';
+    return 'unknown';
 }
 
-/** Whether `host` has ValorBrain hooks of its own: the installer writes `--harness=<id>` in each command. */
-export function ownHooksInstalled(home, host) {
+/** The program really running this hook when it is not the one the hook was installed for; '' otherwise. */
+export function hostHarness(harness, env = {}, ancestors = () => []) {
+    return hookHost(harness, env, ancestors) === 'devin' ? 'devin' : '';
+}
+
+/**
+ * Whether `host` has a ValorBrain hook of its own for this moment: a command of its hooks file that runs
+ * `hook <the same event>` with `--harness=<host>`, as the installer writes it. Per event, because a host
+ * that wires only some of them still needs the imported copy for the rest.
+ */
+export function ownHookInstalled(home, host, name) {
     if (host !== 'devin' || !home) return false;
-    try {
-        return readFileSync(join(home, '.config', 'devin', 'config.json'), 'utf-8').includes('--harness=devin');
-    } catch {
-        return false;
-    }
+    const hooks = readJson(join(home, '.config', 'devin', 'config.json'))?.hooks;
+    if (!hooks || typeof hooks !== 'object') return false;
+    const event = normalizeEvent(name);
+    return Object.values(hooks)
+        .flatMap((groups) => (Array.isArray(groups) ? groups : []))
+        .flatMap((group) => (Array.isArray(group?.hooks) ? group.hooks : []))
+        .some((h) => {
+            const tokens = str(h?.command).replace(/["']/g, '').split(/\s+/);
+            const at = tokens.indexOf('hook');
+            if (at < 0 || !tokens.includes(`--harness=${host}`)) return false;
+            const own = str(tokens[at + 1]);
+            return own === name || (event !== null && normalizeEvent(own) === event);
+        });
 }
 
 /** Gemini CLI options that take a value (0.43 yargs): the token after them is not a query. */

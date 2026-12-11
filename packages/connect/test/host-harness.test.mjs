@@ -7,7 +7,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFile
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { DEFAULT_POLICY, hostHarness, ownHooksInstalled, runHook, setPrivacy, writeCreds } from '../hook.mjs';
+import { DEFAULT_POLICY, hookHost, hostHarness, ownHookInstalled, runHook, setPrivacy, writeCreds } from '../hook.mjs';
 
 const T0 = Date.parse('2026-12-11T12:00:00Z');
 const MIN = 60_000;
@@ -30,11 +30,16 @@ function home(harnesses = ['claude-code']) {
 }
 const installId = (h, harness) => JSON.parse(readFileSync(join(h, '.valorbrain', 'connect.json'), 'utf-8')).harnesses[harness].install_id;
 
-/** Devin with ValorBrain hooks of its own, as the installer writes them. */
-function devinOwnHooks(h) {
+/** Devin's hooks file with ValorBrain hooks of its own for these events, as the installer writes them, beside someone else's. */
+const DEVIN_EVENTS = { SessionStart: 'session-start', UserPromptSubmit: 'prompt', Stop: 'stop' };
+function devinOwnHooks(h, events = Object.keys(DEVIN_EVENTS), harness = 'devin') {
     mkdirSync(join(h, '.config', 'devin'), { recursive: true });
+    const other = { type: 'command', command: "bash '/home/ana/.config/devin/herdr-agent-state.sh' session", timeout: 10 };
     writeFileSync(join(h, '.config', 'devin', 'config.json'), JSON.stringify({
-        hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'node "/home/ana/.valorbrain/bin/connect/launcher.mjs" hook prompt --harness=devin' }] }] },
+        agent: { model: 'gemini-4-neon' },
+        hooks: Object.fromEntries(Object.entries(DEVIN_EVENTS).map(([event, name]) => [event, [{
+            hooks: [other, ...(events.includes(event) ? [{ type: 'command', command: `node "/home/ana/.valorbrain/bin/connect/launcher.mjs" hook ${name} --harness=${harness}` }] : [])],
+        }]])),
     }));
 }
 
@@ -98,21 +103,41 @@ test('the nearest program decides: Claude Code started inside a Devin session is
     assert.equal(hostHarness('claude-code', DEVIN_ENV, () => DEVIN_ANCESTORS), 'devin');
     assert.equal(hostHarness('claude-code', DEVIN_ENV, () => nested), '');
     assert.equal(hostHarness('claude-code', DEVIN_ENV, () => ['node /opt/gemini', ...DEVIN_ANCESTORS]), '', 'another program written in node is not our launcher');
+    assert.equal(hostHarness('claude-code', DEVIN_ENV, () => ['node /work/connect/hook.mjs', ...DEVIN_ANCESTORS]), '', 'nor is any file called hook.mjs');
     assert.equal(hostHarness('claude-code', DEVIN_ENV, () => ['/usr/bin/zsh', '-bash']), '', 'the variable alone is not Devin');
     assert.equal(hostHarness('claude-code', DEVIN_ENV, () => []), '', 'no ancestors to read (Windows, ps failed)');
     assert.equal(hostHarness('claude-code', { DEVIN_PROJECT_DIR: '  ' }, () => DEVIN_ANCESTORS), '');
     assert.equal(hostHarness('devin', DEVIN_ENV, () => { throw new Error('a Devin hook asks nobody'); }), '');
+
+    // Told apart: the host is another program, or it could not be told at all.
+    assert.equal(hookHost('claude-code', DEVIN_ENV, () => nested), 'other');
+    assert.equal(hookHost('claude-code', DEVIN_ENV, () => []), 'unknown');
+    assert.equal(hookHost('claude-code', DEVIN_ENV, () => ['sh -c run', 'env A=1 node x']), 'unknown', 'only wrappers in sight');
+    assert.equal(hookHost('claude-code', {}, () => { throw new Error('no variable, no ps'); }), '');
+    // What Devin's process looks like, and what only mentions it.
+    for (const devin of ['devin', 'devin --resume last', '/opt/devin/bin/devin.exe acp', '/Users/Ana Maria/.local/share/devin/cli/_versions/3000.17.16/bin/devin acp --process-model=in-process', '/Users/Ana Maria/bin/devin']) {
+        assert.equal(hookHost('claude-code', DEVIN_ENV, () => [devin]), 'devin', devin);
+    }
+    for (const not of ['claude --add-dir /work/devin', 'node /opt/tool/cli.js --cwd /srv/devin', 'devin-helper watch', '/usr/bin/mydevin', 'codex exec --cd /home/ana/devin acp']) {
+        assert.equal(hookHost('claude-code', DEVIN_ENV, () => [not]), 'other', not);
+    }
+    // An npx-era hook: npm stands between the hook and Devin.
+    assert.equal(hookHost('claude-code', DEVIN_ENV, () => ['npm exec @valorbrain/connect@0.10.1 hook prompt --harness=claude-code', 'sh -c npx', ...DEVIN_ANCESTORS]), 'devin');
+    assert.equal(hookHost('claude-code', DEVIN_ENV, () => ['node /usr/lib/node_modules/npm/bin/npx-cli.js -y @valorbrain/connect hook prompt', ...DEVIN_ANCESTORS]), 'devin');
 });
 
-test('when Devin has ValorBrain hooks of its own, the imported copy stays quiet and Devin\'s answers', async () => {
+test('when Devin has a ValorBrain hook of its own for the moment, the imported copy stays quiet and Devin\'s answers', async () => {
     const h = home(['claude-code', 'devin']);
-    assert.equal(ownHooksInstalled(h, 'devin'), false);
+    assert.equal(ownHookInstalled(h, 'devin', 'prompt'), false);
     devinOwnHooks(h);
-    assert.equal(ownHooksInstalled(h, 'devin'), true);
+    for (const name of ['session-start', 'prompt', 'stop']) assert.equal(ownHookInstalled(h, 'devin', name), true, name);
 
     const imported = await prompt('claude-code', { h, env: DEVIN_ENV, ancestors: DEVIN_ANCESTORS });
     assert.deepEqual(imported.calls, [], 'no second request for the same prompt');
     assert.deepEqual(imported.out, [], 'and no second context');
+    const importedStart = await hook(['session-start', '--harness=claude-code'], { h, env: DEVIN_ENV, ancestors: DEVIN_ANCESTORS, payload: { hook_event_name: 'SessionStart', session_id: 's-1', source: 'startup' } });
+    assert.deepEqual(importedStart.calls, []);
+    assert.deepEqual(importedStart.out, [], 'nothing printed at session start either');
     const importedStop = await hook(['stop', '--harness=claude-code'], { h, env: DEVIN_ENV, ancestors: DEVIN_ANCESTORS, payload: { hook_event_name: 'Stop', session_id: 's-1', stop_hook_active: false } });
     assert.deepEqual(importedStop.calls, []);
     for (const line of importedStop.out) assert.doesNotMatch(line, /"decision"\s*:\s*"block"/);
@@ -126,6 +151,30 @@ test('when Devin has ValorBrain hooks of its own, the imported copy stays quiet 
     // Outside Devin, Claude Code's hook is untouched by what Devin has installed.
     const claude = await prompt('claude-code', { h, env: { CLAUDE_PROJECT_DIR: '/www/app' } });
     assert.equal(claude.calls[0].headers['x-valorbrain-harness'], 'claude-code');
+});
+
+test('own hooks count per event and by exact harness: what Devin does not wire, the imported copy still does', async () => {
+    // Only the session start is Devin's own: the prompt still needs the imported hook, which answers as Devin.
+    const h = home(['claude-code', 'devin']);
+    devinOwnHooks(h, ['SessionStart']);
+    assert.equal(ownHookInstalled(h, 'devin', 'session-start'), true);
+    assert.equal(ownHookInstalled(h, 'devin', 'prompt'), false);
+    assert.equal(ownHookInstalled(h, 'devin', 'stop'), false);
+    const imported = await prompt('claude-code', { h, env: DEVIN_ENV, ancestors: DEVIN_ANCESTORS });
+    assert.equal(imported.calls.length, 1);
+    assert.equal(imported.calls[0].headers['x-valorbrain-harness'], 'devin');
+
+    // A hook of another harness id in Devin's file, a hooks file with no hooks, a broken file: none is Devin's own.
+    const preview = home();
+    devinOwnHooks(preview, undefined, 'devin-preview');
+    assert.equal(ownHookInstalled(preview, 'devin', 'prompt'), false);
+    const none = home();
+    mkdirSync(join(none, '.config', 'devin'), { recursive: true });
+    writeFileSync(join(none, '.config', 'devin', 'config.json'), JSON.stringify({ note: 'node launcher.mjs hook prompt --harness=devin', hooks: {} }));
+    assert.equal(ownHookInstalled(none, 'devin', 'prompt'), false, 'the words outside a hook command are not a hook');
+    writeFileSync(join(none, '.config', 'devin', 'config.json'), '{ not json');
+    assert.equal(ownHookInstalled(none, 'devin', 'prompt'), false);
+    assert.equal((await prompt('claude-code', { h: none, env: DEVIN_ENV, ancestors: DEVIN_ANCESTORS })).calls.length, 1);
 });
 
 test('a transcript is not uploaded under the opt-in of another harness', async () => {
@@ -147,4 +196,8 @@ test('a transcript is not uploaded under the opt-in of another harness', async (
     };
     assert.equal((await stops({}, undefined)).length, 1, 'Claude Code itself: uploaded once it is due');
     assert.deepEqual(await stops(DEVIN_ENV, DEVIN_ANCESTORS), []);
+    // Devin's variable with a host that cannot be told (no ancestors to read): not sent on a guess.
+    assert.deepEqual(await stops(DEVIN_ENV, []), []);
+    // Claude Code started inside a Devin session is a Claude Code session: its own opt-in applies.
+    assert.equal((await stops(DEVIN_ENV, ['claude --resume 59f572ed', 'bash', ...DEVIN_ANCESTORS])).length, 1);
 });
