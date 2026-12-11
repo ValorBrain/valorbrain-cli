@@ -1,5 +1,15 @@
 # Changelog — @valorbrain/connect
 
+## 0.15.3 — 2026-12-11
+
+- **Sem transcript num palpite, hooks próprios por evento, Devin lido pela linha
+  de comando inteira (FB-0542, #68).** Quando a variável do Devin está no
+  ambiente e os processos acima do hook não dizem quem roda (Windows, `ps` que
+  falhou, só wrappers à vista), o hook não envia transcript sob o opt-in de
+  outro harness. O hook importado só fica em silêncio quando o Devin tem um
+  hook próprio do ValorBrain para aquele mesmo evento (`--harness=devin`
+  exato). O Devin é reconhecido também com espaço no caminho do executável.
+
 ## 0.15.2 — 2026-12-11
 
 - **Hook rodado pelo Devin se identifica como Devin (FB-0542, #66).** Um hook
