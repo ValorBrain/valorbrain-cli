@@ -41,10 +41,10 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
-    appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync,
+    appendFileSync, chmodSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync,
     readSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** This package's version. Also its directory name under ~/.valorbrain/bin/connect/. */
@@ -1173,6 +1173,12 @@ export async function runHook(argv, deps = {}) {
 
     /** Ask the server (or, on an older engine, use the built-in cue); mutates `st`. */
     async function checkpointFor(st) {
+        // Mirror the server's recent_writes reset. An observed save consumes
+        // neither a continuation turn nor one of the session's reminder slots.
+        if (dialect === 'codex' && codexTurnSaved(payload, home, env)) {
+            resetCheckpointWindow(st, now);
+            return '';
+        }
         let cue = null;
         let reset = false;
         if (cueKnownMissing) {
@@ -1210,9 +1216,7 @@ export async function runHook(argv, deps = {}) {
         }
         if (cue) {
             st.checkpoints += 1;
-            st.lastCheckpointAt = now;
-            st.turns = 0;
-            st.busyMs = 0;
+            resetCheckpointWindow(st, now);
             st.awaiting = true;
             st.awaitingAt = now;
             return renderCheckpoint(dialect, cue, payload);
@@ -1220,12 +1224,77 @@ export async function runHook(argv, deps = {}) {
         if (reset) {
             // The agent recorded memory on its own since the last checkpoint:
             // that counts as the checkpoint, without a nudge.
-            st.lastCheckpointAt = now;
-            st.turns = 0;
-            st.busyMs = 0;
+            resetCheckpointWindow(st, now);
         }
         return '';
     }
+}
+
+function resetCheckpointWindow(st, now) {
+    st.lastCheckpointAt = now;
+    st.turns = 0;
+    st.busyMs = 0;
+}
+
+function savedWork(item) {
+    const { tool, arguments: args, result } = item;
+    const data = result?.structuredContent;
+    if (!result || result.isError || data?.error || data?.applied === false || args?.dry_run) return false;
+    switch (tool) {
+        case 'task_state':
+            return ['progress', 'ledger_checkpoint'].includes(args?.action)
+                && (data?.recorded === true || result.content?.some(c => c.type === 'text' && /^✓ (?:Progress recorded:|Checkpoint \d+ recorded\.)/.test(c.text)));
+        case 'memory_store':
+            return !!data?.docid;
+        case 'upsert_keyed_fact':
+            return !args?.action && !!data?.fact;
+        case 'team_handoff':
+            return (!args?.action || args.action === 'create') && !!data?.handoff_id;
+        case 'record_lesson':
+            return !!data?.lesson?.id;
+        default:
+            return false;
+    }
+}
+
+// Codex logs nested MCP results separately from the assistant's code and tool
+// text. Only trust completed items from this thread AND this turn. Read a
+// bounded local tail only when a nudge is due. Never send or log the tail.
+export function codexTurnSaved(payload, home, env = {}) {
+    const { session_id: thread, turn_id: turn, transcript_path: path } = payload;
+    if (!str(thread) || !str(turn) || !str(path) || !home) return false;
+    let fd;
+    try {
+        const sessions = realpathSync(join(env.CODEX_HOME || join(home, '.codex'), 'sessions'));
+        const file = realpathSync(path);
+        if (!file.startsWith(sessions + sep) || !file.endsWith('.jsonl')) return false;
+        fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW || 0));
+        const stat = fstatSync(fd);
+        if (!stat.isFile()) return false;
+        const length = Math.min(stat.size, 256 * 1024);
+        const tail = Buffer.alloc(length);
+        if (readSync(fd, tail, 0, length, stat.size - length) !== length) return false;
+        const lines = tail.toString('utf8').split('\n');
+        // A truncated first line and an incomplete last record are not receipts.
+        for (let i = lines.length - 1; i >= (length < stat.size ? 1 : 0); --i) {
+            if (!lines[i]) continue;
+            const event = JSON.parse(lines[i]);
+            if (event.type !== 'event_msg') continue;
+            const p = event.payload;
+            if (p?.type !== 'item_completed') continue;
+            if (p.thread_id !== thread || p.turn_id !== turn) return false;
+            const item = p.item;
+            if (['AgentMessage', 'Reasoning'].includes(item?.type)) continue;
+            // A later action may have created new work. Declaring memory
+            // use alone is not a durable save, but may follow a real save.
+            if (item?.type !== 'McpToolCall' || item.server !== 'valorbrain' || item.status !== 'completed') return false;
+            if (item.tool === 'memory_used' && item.result?.structuredContent?.receipt?.recording === 'persisted'
+                && !item.result.isError) continue;
+            return savedWork(item);
+        }
+    } catch { /* missing, incomplete, or unfamiliar rollout: keep normal Stop */ }
+    finally { if (fd !== undefined) { try { closeSync(fd); } catch { /* already closed */ } } }
+    return false;
 }
 
 // ─── self-heal off the hot path ──────────────────────────────────────────────
