@@ -255,6 +255,24 @@ test('Codex: recorded progress followed by a receipt avoids a due Stop without s
     assert.equal(state.last_checkpoint_at, T0 + 11 * MIN);
 });
 
+test('Codex: an early save resets the window before a follow-up can trigger a reminder', async () => {
+    const h = withCreds(home());
+    const fake = stopApi();
+    const { payload, write } = codexRollout(h);
+    const stop = (id, minute) => run(['stop', '--harness=codex'], {
+        h, fake, payload: { ...payload, turn_id: id }, now: T0 + minute * MIN,
+    });
+    await stop('first', 0);
+    write(progress, used);
+    await stop(payload.turn_id, 7);
+    write(used);
+    assert.equal((await stop('follow-up', 12)).out, '');
+    assert.equal(fake.calls.length, 0);
+    await stop('next', 14);
+    assert.equal(JSON.parse((await stop('due', 18)).out).decision, 'block');
+    assert.equal(fake.calls[0].body.state.last_checkpoint_at, T0 + 7 * MIN);
+});
+
 test('Codex: only a confirmed durable write counts, not usage or a write attempt', () => {
     const h = home();
     const { payload, write } = codexRollout(h);

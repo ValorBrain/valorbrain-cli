@@ -1160,7 +1160,12 @@ export async function runHook(argv, deps = {}) {
             st.turns += 1;
             if (typeof st.turnStartedAt === 'number') st.busyMs += Math.min(Math.max(0, now - st.turnStartedAt), MAX_TURN_MS);
             st.turnStartedAt = null;
-            if (dialect !== 'text' && localDecide(st, caps.policy || DEFAULT_POLICY, now)) {
+            // A save before the threshold also starts a new work window.
+            // Otherwise a short follow-up pays for work already recorded.
+            const policy = caps.policy || DEFAULT_POLICY;
+            if (dialect === 'codex' && policy.max_per_session !== 0 && codexTurnSaved(payload, home, env)) {
+                resetCheckpointWindow(st, now);
+            } else if (dialect !== 'text' && localDecide(st, policy, now)) {
                 output = (await checkpointFor(st)) || silent;
             }
             saveState(home, key, st, now);
@@ -1173,12 +1178,6 @@ export async function runHook(argv, deps = {}) {
 
     /** Ask the server (or, on an older engine, use the built-in cue); mutates `st`. */
     async function checkpointFor(st) {
-        // Mirror the server's recent_writes reset. An observed save consumes
-        // neither a continuation turn nor one of the session's reminder slots.
-        if (dialect === 'codex' && codexTurnSaved(payload, home, env)) {
-            resetCheckpointWindow(st, now);
-            return '';
-        }
         let cue = null;
         let reset = false;
         if (cueKnownMissing) {
@@ -1259,7 +1258,7 @@ function savedWork(item) {
 
 // Codex logs nested MCP results separately from the assistant's code and tool
 // text. Only trust completed items from this thread AND this turn. Read a
-// bounded local tail only when a nudge is due. Never send or log the tail.
+// bounded local tail at Stop when checkpoints are enabled. Never send or log the tail.
 export function codexTurnSaved(payload, home, env = {}) {
     const { session_id: thread, turn_id: turn, transcript_path: path } = payload;
     if (!str(thread) || !str(turn) || !str(path) || !home) return false;

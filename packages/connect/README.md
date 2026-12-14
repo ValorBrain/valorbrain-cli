@@ -354,7 +354,7 @@ isso não há fallback para `decision:block`. Atualize o Claude Code
   checkpoints por sessão, e a política vem do servidor. **Nunca há checkpoint
   no primeiro turno**, então `claude -p`, SDK e `codex exec` terminam com a
   saída deles. Claude Code via SDK nunca recebe checkpoint.
-- **Gravação já confirmada no Codex.** Quando chega a hora do lembrete, o
+- **Gravação já confirmada no Codex.** Ao encerrar um turno com o checkpoint ativo, o
   cliente confere localmente até os últimos 256 KiB do arquivo de sessão do
   Codex. Uma gravação concluída pelo MCP do ValorBrain no mesmo turno reinicia
   a contagem sem abrir outra rodada. Essa verificação não envia nem grava o
