@@ -1040,3 +1040,73 @@ test('server reset_at anchors the next checkpoint window for all harnesses (anti
     assert.deepEqual(JSON.parse(due.out), { decision: 'continue', reason: 'CUE' });
     assert.equal(fake.calls.at(-1).body.state.last_checkpoint_at, writeAt);
 });
+
+test('claimHeal tracks throttle per harness so an active harness never starves sibling harnesses', async () => {
+    const { claimHeal, readHealState, writeHealState } = await import('../hook.mjs');
+    const h = home();
+    const T0 = Date.parse('2026-12-14T20:00:00Z');
+
+    // First heal by codex creates lastHealByHarness['codex'].
+    assert.equal(claimHeal(h, { now: T0, harness: 'codex' }), true);
+    // Codex itself is throttled 10 minutes later...
+    assert.equal(claimHeal(h, { now: T0 + 10 * MIN, harness: 'codex' }), false);
+    // ...but sibling harnesses (kiro, antigravity via alias agy) heal right away instead of starving for 6h!
+    assert.equal(claimHeal(h, { now: T0 + 10 * MIN, harness: 'kiro' }), true);
+    assert.equal(claimHeal(h, { now: T0 + 10 * MIN, harness: 'agy' }), true);
+    assert.equal(claimHeal(h, { now: T0 + 15 * MIN, harness: 'antigravity' }), false);
+    assert.equal(claimHeal(h, { now: T0 + 7 * 60 * MIN, harness: 'codex' }), true);
+
+    const state = readHealState(h);
+    assert.equal(state.lastHealByHarness.kiro, T0 + 10 * MIN);
+    assert.equal(state.lastHealByHarness.antigravity, T0 + 10 * MIN);
+    assert.equal(state.lastHealByHarness.codex, T0 + 7 * 60 * MIN);
+
+    // Legacy state file with ONLY lastHealAt (no map) still honors global throttle until map exists.
+    const hLegacy = home();
+    writeHealState(hLegacy, { lastHealAt: T0 });
+    assert.equal(claimHeal(hLegacy, { now: T0 + 5 * MIN, harness: 'codex' }), false);
+    assert.equal(claimHeal(hLegacy, { now: T0 + 5 * MIN, harness: 'codex', force: true }), true);
+    assert.equal(claimHeal(hLegacy, { now: T0 + 6 * MIN, harness: 'kiro' }), true);
+});
+
+test('setProjectFocus binds and clears ~/.valorbrain/context-focus.json without touching existing topics/resume', async () => {
+    process.env.VALORBRAIN_CONNECT_NO_MAIN = '1';
+    const { parseArgs, setProjectFocus } = await import('../index.mjs');
+    const h = home();
+    const repo = join(h, 'work', 'courtbook');
+    mkdirSync(repo, { recursive: true });
+
+    assert.equal(parseArgs(['--project', 'courtbook']).project, 'courtbook');
+    assert.equal(parseArgs(['--project=off']).project, 'off');
+
+    // Rejects invalid slugs / filesystem paths.
+    assert.ok(setProjectFocus(h, repo, '/www/courtbook').error);
+    assert.ok(setProjectFocus(h, repo, 'a').error);
+
+    // Preserves existing topics/resume when setting project, and preserves them when clearing project.
+    const focusPath = join(h, '.valorbrain', 'context-focus.json');
+    mkdirSync(join(h, '.valorbrain'), { recursive: true });
+    writeFileSync(focusPath, JSON.stringify({ version: 1, directories: { [repo]: { topics: ['courtbook', 'reservas'] } } }));
+
+    const setRes = setProjectFocus(h, repo, 'CourtBook');
+    assert.equal(setRes.ok, true);
+    assert.equal(setRes.project, 'courtbook');
+    const afterSet = JSON.parse(readFileSync(focusPath, 'utf8'));
+    assert.deepEqual(afterSet.directories[setRes.dir], { topics: ['courtbook', 'reservas'], project: 'courtbook' });
+
+    const clearRes = setProjectFocus(h, repo, 'off');
+    assert.equal(clearRes.ok, true);
+    assert.equal(clearRes.project, null);
+    const afterClear = JSON.parse(readFileSync(focusPath, 'utf8'));
+    assert.deepEqual(afterClear.directories[clearRes.dir], { topics: ['courtbook', 'reservas'] });
+
+    // Clearing a project-only entry removes the empty directory entry cleanly.
+    const repo2 = join(h, 'work', 'solo');
+    mkdirSync(repo2, { recursive: true });
+    const set2 = setProjectFocus(h, repo2, 'solo-app');
+    assert.equal(set2.ok, true);
+    const clear2 = setProjectFocus(h, repo2, 'clear');
+    assert.equal(clear2.ok, true);
+    const afterClear2 = JSON.parse(readFileSync(focusPath, 'utf8'));
+    assert.equal(afterClear2.directories[set2.dir], undefined);
+});

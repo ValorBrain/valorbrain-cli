@@ -33,7 +33,7 @@ import { gunzipSync } from "node:zlib";
 import {
   CLIENT_VERSION, HOOK_PROTOCOL, PRIVACY_KEYS, canonicalHarness, claimHeal, clientHeaders, consentedScope, credsPath, ensureInstallIds, logConnect,
   kiroEngineFromPayload, launcherPin, listCreds, noticePin, readCreds, readHealState, readStdinPayload, removeCreds, resolveCredentials,
-  runHook, savedApiForToken, setPrivacy, STOP_TRANSCRIPT_HARNESSES, writeCreds, writeHealState,
+  runHook, savedApiForToken, setPrivacy, STOP_TRANSCRIPT_HARNESSES, validProjectSlug, writeCreds, writeHealState,
 } from "./hook.mjs";
 import { deviceLabel, deviceLogin, installId, isUnattended, resolveAppUrl } from "./login.mjs";
 import { trustedManifestKeys, verifyManifest } from "./manifest-signature.mjs";
@@ -69,7 +69,7 @@ const TRANSCRIPT_HARNESSES = new Set(["hermes", "omp", ...STOP_TRANSCRIPT_HARNES
 export const isPerTurn = (artifact) => artifact?.kind === "hooks";
 
 export function parseArgs(argv) {
-  const out = { harnesses: [], dryRun: false, remove: false, status: false, mcpOnly: false, api: null, app: null, token: null, noBackup: false, noBrowser: false, relogin: false, scope: null, kiroEngine: "v3", force: false, privacy: {}, unknown: [] };
+  const out = { harnesses: [], dryRun: false, remove: false, status: false, mcpOnly: false, api: null, app: null, token: null, noBackup: false, noBrowser: false, relogin: false, scope: null, kiroEngine: "v3", force: false, project: null, privacy: {}, unknown: [] };
   const onOff = (v) => (v === "on" ? true : v === "off" ? false : v);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -88,6 +88,8 @@ export function parseArgs(argv) {
     else if (a.startsWith("--transcript=")) out.privacy.send_transcript = onOff(a.slice(13));
     else if (a === "--checkpoint") out.privacy.checkpoint = onOff(argv[++i]);
     else if (a.startsWith("--checkpoint=")) out.privacy.checkpoint = onOff(a.slice(13));
+    else if (a === "--project") out.project = argv[++i] ?? "";
+    else if (a.startsWith("--project=")) out.project = a.slice(10);
     else if (a === "--remove") out.remove = true;
     else if (a === "--status") out.status = true;
     else if (a === "--no-backup") out.noBackup = true;
@@ -124,6 +126,8 @@ ${C.bold}@valorbrain/connect${C.off} — wire a CLI agent harness to hosted Valo
   npx @valorbrain/connect --token vbm_xxx                  use a token you already have (no browser)
   npx @valorbrain/connect --token vbm_xxx --dry-run        show the plan, write nothing
   npx @valorbrain/connect --status                         what is wired right now
+  npx @valorbrain/connect --project my-app                 focus prompts in this directory on a project slug
+  npx @valorbrain/connect --project off                    clear the project focus for this directory
   npx @valorbrain/connect --token vbm_xxx --remove         undo
 
 Options
@@ -183,6 +187,10 @@ Options
                     checkpoint every few turns (default on). Saved like
                     --prompt; VALORBRAIN_CHECKPOINT=off|on wins over it. Gemini
                     CLI on a GitHub runner drops env from hooks; there only
+  --project slug|off  bind this directory in ~/.valorbrain/context-focus.json
+                    to a validated project slug (sent as an optional soft focus
+                    hint on prompt cues; no filesystem path is ever sent). Use
+                    --project off to clear the current directory's binding.
                     this switch works.
 
 Unknown flags are named on stderr and ignored.
@@ -1875,6 +1883,23 @@ async function main() {
     return 0;
   }
 
+  // --project <slug|off> binds or clears the current directory's optional soft
+  // project focus slug in ~/.valorbrain/context-focus.json (0600) and exits.
+  if (args.project !== null) {
+    const res = setProjectFocus(home, process.cwd(), args.project);
+    if (res.error) {
+      console.error(`${C.red}✗${C.off} ${res.error}`);
+      return 2;
+    }
+    const shortPath = res.path.replace(home, "~");
+    if (res.project) {
+      console.log(`${C.green}✓${C.off} project focus for ${res.dir} → ${C.bold}${res.project}${C.off} ${C.dim}(${shortPath})${C.off}`);
+    } else {
+      console.log(`${C.green}✓${C.off} project focus cleared for ${res.dir} ${C.dim}(${shortPath})${C.off}`);
+    }
+    return 0;
+  }
+
   const resolved = resolveInstallToken({ flag: args.token, env: process.env, home, install: !args.status && !args.remove });
   if (resolved.error) {
     console.error(`${C.red}✗${C.off} ${resolved.error}`);
@@ -2460,8 +2485,9 @@ async function maybeSelfHeal(api, token, harness, home, credsSource = null, engi
     const mcpOnly = readCreds(home, id)?.mode === "mcp-only";
     const wantLauncher = !mcpOnly && launcherWanted(process.env);
     // throttle mesmo em falha: hook roda a cada prompt. `launcher_tried`
-    // bounds the npx hook's first-event heal to once per version.
-    if (!claimHeal(home, { env: process.env, force, patch: { launcher_tried: CLIENT_VERSION } })) return;
+    // bounds the npx hook's first-event heal to once per version. Tracked per
+    // harness in `lastHealByHarness` so an active harness never starves others.
+    if (!claimHeal(home, { env: process.env, force, patch: { launcher_tried: CLIENT_VERSION }, harness: id })) return;
     // 0.11 migration: install ids and consented scope on every saved harness.
     try { ensureInstallIds(home); } catch { /* fail-open */ }
     // Hosted MCP auth repair (codex/grok TOML): before the manifest fetch, so
@@ -2658,6 +2684,50 @@ function hookEntriesChanged(change) {
   }
 }
 
+/**
+ * Bind or clear the optional validated `project` focus slug for `dir` in
+ * `~/.valorbrain/context-focus.json` (0600), preserving any existing profiles,
+ * `topics`, or `resume` settings. Local paths stay local; only the slug is
+ * ever sent as an opt-in soft focus hint on `event="prompt"`.
+ */
+export function setProjectFocus(home, dir, raw) {
+  const value = String(raw ?? "").trim();
+  const clear = /^(off|none|clear)$/i.test(value);
+  const slug = clear ? null : validProjectSlug(value);
+  if (!clear && !slug) {
+    return { error: `--project expects a project slug (2-64 chars: a-z, 0-9, ., _, -) or "off" (got "${value}")` };
+  }
+  let realDir = resolve(dir);
+  try { realDir = realpathSync(dir); } catch { /* directory may be virtual in tests */ }
+  const filePath = join(home, ".valorbrain", "context-focus.json");
+  let doc = { version: 1, directories: {} };
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, "utf-8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      doc = { version: parsed.version || 1, ...parsed };
+      if (!doc.directories || typeof doc.directories !== "object" || Array.isArray(doc.directories)) {
+        doc.directories = {};
+      }
+    }
+  } catch { /* fresh file */ }
+  const dirs = { ...doc.directories };
+  const prev = dirs[realDir] && typeof dirs[realDir] === "object" && !Array.isArray(dirs[realDir]) ? { ...dirs[realDir] } : {};
+  if (clear) {
+    delete prev.project;
+    if (Object.keys(prev).length === 0) delete dirs[realDir];
+    else dirs[realDir] = prev;
+  } else {
+    dirs[realDir] = { ...prev, project: slug };
+  }
+  doc.directories = dirs;
+  mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmp, JSON.stringify(doc, null, 2) + "\n", { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, filePath);
+  return { ok: true, dir: realDir, project: slug, path: filePath };
+}
+
 // Pure pieces the tests exercise (node --test test/). Importing this module for
 // them sets VALORBRAIN_CONNECT_NO_MAIN so the dispatch below does not run.
 export { detectInstalled, hookEntriesChanged, managedHash, mergeHooksJson, planFor };
@@ -2688,17 +2758,28 @@ if (process.env.VALORBRAIN_CONNECT_NO_MAIN === '1') {
         .catch(() => process.exit(0));
 } else if (process.argv[2] === 'heal') {
     // `<launcher> heal --harness=<id>` (the hook's detached heal, the omp
-    // bridge, the Hermes plugin) or `npx -y @valorbrain/connect@<pin> heal`
-    // (a 0.10 local client). The caller already claimed the throttle.
+    // bridge, the Hermes plugin), `<launcher> heal --all` (heal every wired
+    // harness on this machine), or `npx -y @valorbrain/connect@<pin> heal`.
     // Silent, exit 0, every guard of the in-hook heal applies; no stdin.
     const argv = process.argv.slice(3);
+    const healAll = argv.includes('--all');
     const harness = canonicalHarness(argv.find((a) => a.startsWith('--harness='))?.slice(10) || '');
     const engine = argv.find((a) => /^--caller-engine=(v3|legacy)$/.test(a))?.slice(16) || null;
     const home = homedir();
-    const creds = harness ? resolveCredentials({ argv: [], env: process.env, home, harness }) : {};
-    (creds.token || harness === 'hermes' ? maybeSelfHeal(creds.api, creds.token ?? null, harness, home, creds.source ?? null, engine, { force: true }) : Promise.resolve())
-        .catch(() => {})
-        .finally(() => process.exit(0));
+    const runOne = async (id, callerEngine = null) => {
+        const creds = resolveCredentials({ argv: [], env: process.env, home, harness: id });
+        if (!creds.token && id !== 'hermes') return;
+        await maybeSelfHeal(creds.api, creds.token ?? null, id, home, creds.source ?? null, callerEngine, { force: true });
+    };
+    const work = healAll || !harness
+        ? (async () => {
+            const ids = [...new Set([...Object.keys(listCreds(home)), ...(detectInstalled(home).includes('hermes') ? ['hermes'] : [])])];
+            for (const id of ids) {
+                try { await runOne(id, null); } catch { /* fail-open per harness */ }
+            }
+        })()
+        : runOne(harness, engine);
+    work.catch(() => {}).finally(() => process.exit(0));
 } else if (process.argv[2] === 'mcp') {
     // 0.1.x compat: `valorbrain-connect --token …` used to BE the MCP proxy.
     // The installer is the default surface; the proxy lives in @valorbrain/cli
