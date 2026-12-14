@@ -407,6 +407,27 @@ test('Codex: an early save resets the window before a follow-up can trigger a re
     assert.equal(fake.calls[0].body.state.last_checkpoint_at, T0 + 7 * MIN);
 });
 
+test('Codex: a next step must follow a verified checkpoint on the same ledger', () => {
+    const h = home();
+    const { payload, write } = codexRollout(h);
+    const checkpoint = { ...progress, arguments: { action: 'ledger_checkpoint', session: 'one' },
+        result: { content: [{ type: 'text', text: '✓ Checkpoint 2 recorded. Name what it unblocks next (action ledger_next).' }] } };
+    const next = { ...progress, arguments: { action: 'ledger_next', session: 'one', next: 'Review' },
+        result: { content: [{ type: 'text', text: 'Next: Review' }] } };
+    write(checkpoint, next, used);
+    assert.equal(codexTurnSaved(payload, h), true);
+    assert.equal(codexTurnSaved(payload, h, { VALORBRAIN_SEND_TRANSCRIPT: 'off' }), false);
+    for (const items of [
+        [next], [progress, next], [checkpoint, { ...next, status: 'failed' }],
+        [checkpoint, { ...next, arguments: { ...next.arguments, session: 'two' } }],
+        [checkpoint, { ...next, arguments: { ...next.arguments, next: 'Publish' } }],
+        [checkpoint, { ...next, result: { ...next.result, isError: true } }],
+    ]) {
+        write(...items, used);
+        assert.equal(codexTurnSaved(payload, h), false);
+    }
+});
+
 test('Codex: only a confirmed durable write counts, not usage or a write attempt', () => {
     const h = home();
     const { payload, write } = codexRollout(h);

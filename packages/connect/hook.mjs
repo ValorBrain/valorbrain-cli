@@ -48,7 +48,7 @@ import { dirname, isAbsolute, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** This package's version. Also its directory name under ~/.valorbrain/bin/connect/. */
-export const CLIENT_VERSION = '0.15.3';
+export const CLIENT_VERSION = '0.16.0';
 
 export const HOOK_PROTOCOL = 2;
 export const DEFAULT_API = 'https://valorbrain-api.valor.digital';
@@ -1402,7 +1402,7 @@ function savedWork(item) {
 // bounded local tail at Stop when checkpoints are enabled. Never send or log the tail.
 export function codexTurnSaved(payload, home, env = {}) {
     const { session_id: thread, turn_id: turn, transcript_path: path } = payload;
-    if (!str(thread) || !str(turn) || !str(path) || !home) return false;
+    if (!str(thread) || !str(turn) || !str(path) || !home || transcriptChoice(home, 'codex', env) === false) return false;
     let fd;
     try {
         const sessions = realpathSync(join(env.CODEX_HOME || join(home, '.codex'), 'sessions'));
@@ -1415,6 +1415,7 @@ export function codexTurnSaved(payload, home, env = {}) {
         const tail = Buffer.alloc(length);
         if (readSync(fd, tail, 0, length, stat.size - length) !== length) return false;
         const lines = tail.toString('utf8').split('\n');
+        let nextSession = null;
         // A truncated first line and an incomplete last record are not receipts.
         for (let i = lines.length - 1; i >= (length < stat.size ? 1 : 0); --i) {
             if (!lines[i]) continue;
@@ -1430,6 +1431,18 @@ export function codexTurnSaved(payload, home, env = {}) {
             if (item?.type !== 'McpToolCall' || item.server !== 'valorbrain' || item.status !== 'completed') return false;
             if (item.tool === 'memory_used' && item.result?.structuredContent?.receipt?.recording === 'persisted'
                 && !item.result.isError) continue;
+            // The engine asks for ledger_next immediately after a checkpoint.
+            // Its acknowledgement alone is not evidence of a checkpoint.
+            if (nextSession !== null) {
+                return item.tool === 'task_state' && item.arguments?.action === 'ledger_checkpoint'
+                    && (item.arguments.session ?? '') === nextSession && savedWork(item);
+            }
+            if (item.tool === 'task_state' && item.arguments?.action === 'ledger_next'
+                && str(item.arguments.next) && !item.result?.isError && !item.result?.structuredContent?.error
+                && item.result?.content?.some(c => c.type === 'text' && c.text === 'Next: ' + item.arguments.next)) {
+                nextSession = item.arguments.session ?? '';
+                continue;
+            }
             return savedWork(item);
         }
     } catch { /* missing, incomplete, or unfamiliar rollout: keep normal Stop */ }

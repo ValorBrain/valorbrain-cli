@@ -1,6 +1,6 @@
 # Changelog — @valorbrain/connect
 
-## Ainda não publicado
+## 0.16.0 — 2026-12-14
 
 - **Contexto por projeto (experimental).** Um perfil local opcional permite
   reduzir fatos de outras áreas a referências com chave e data nos prompts.
@@ -11,7 +11,9 @@
 - **Codex.** O hook de encerramento reconhece gravações confirmadas no
   próprio turno, inclusive as chamadas MCP feitas por ferramentas compostas.
   Evita pedir o mesmo checkpoint de novo e preserva o limite de lembretes
-  da sessão.
+  da sessão. Também reconhece o próximo passo confirmado logo após o
+  checkpoint da mesma tarefa. A verificação é local e respeita a opção
+  explícita de desligar o transcript.
 
 ## 0.15.3 — 2026-12-11
 

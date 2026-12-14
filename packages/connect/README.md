@@ -220,7 +220,11 @@ Página completa, por harness: <https://docs.valorbrain.com.br/docs/concepts/wha
   sentidos (`VALORBRAIN_CHECKPOINT=on` religa). No Gemini CLI a variável vale
   também, menos num runner do GitHub (veja "Gemini CLI e o ambiente dos hooks"
   abaixo); ali só o arquivo vale.
-- **Transcript da sessão**: só com opt-in, desligado por padrão. Liga por
+  No Codex, o checkpoint pode verificar localmente os últimos 256 KiB do
+  arquivo da sessão para reconhecer uma gravação confirmada no turno.
+  Essa verificação não envia o conteúdo. Desligar explicitamente o transcript
+  ou o checkpoint também desativa a verificação local.
+- **Envio do transcript da sessão**: só com opt-in, desligado por padrão. Liga por
   harness com `npx -y @valorbrain/connect --harness <id> --transcript on`
   (grava `send_transcript: true`; `--transcript off` desliga), ou na máquina
   inteira com `VALORBRAIN_SEND_TRANSCRIPT=on|off`, que vence o arquivo nos dois
