@@ -2,6 +2,10 @@
 
 ## Ainda não publicado
 
+- **Contexto por projeto (experimental).** Um perfil local opcional permite
+  reduzir fatos de outras áreas a referências com chave e data nos prompts.
+  O estado da sessão registra o volume antes e depois.
+
 - **Codex.** O hook de encerramento reconhece gravações confirmadas no
   próprio turno, inclusive as chamadas MCP feitas por ferramentas compostas.
   Evita pedir o mesmo checkpoint de novo e preserva o limite de lembretes

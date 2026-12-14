@@ -44,7 +44,7 @@ import {
     appendFileSync, chmodSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync,
     readSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
-import { dirname, join, sep } from 'node:path';
+import { dirname, isAbsolute, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** This package's version. Also its directory name under ~/.valorbrain/bin/connect/. */
@@ -880,6 +880,74 @@ async function runExtraction(api, token, name, payload, fetchImpl, { withTranscr
 
 // ─── main ────────────────────────────────────────────────────────────────────
 
+// Presentation only. Profiles are operator-owned and local. They never alter
+// retrieval, permissions or what the harness sends to the server.
+const focusWords = text => str(text).normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().match(/[a-z0-9]+/g) || [];
+const alwaysFull = /\b(?:security|seguranca|credentials?|credencia(?:is|l)|secrets?|segredo|revoked|forbidden|never|must|restricao|bloqueio|obrigatorio|consentimento|consent|critical|privacy|privacidade|lgpd|governanca|acesso|permissao|permissoes|safety|risco|alerta|superseded|revogad[ao]|handoff|preferencia|preferences|checkpoint|proibid[ao]|nunca)\b/;
+const factLine = /^- ([\w.-]+)@(\d{4}-\d\d-\d\d): (.+)$/;
+
+export function focusPromptFacts(context, prompt, topics) {
+    const unchanged = { context, references: 0 };
+    if (!Array.isArray(topics) || !topics.length || !context.includes('<funnel>')) return unchanged;
+    const aliases = new Set(topics.flatMap(focusWords).filter(w => w.length >= 4));
+    if (!aliases.size) return unchanged;
+    const words = new Set(focusWords(prompt).filter(w => w.length >= 4));
+    const touches = text => focusWords(text).some(w => aliases.has(w));
+    // Do not rewrite free-form prose, changed-fact banners or multiline entries.
+    const lines = context.split('\n');
+    const start = lines.indexOf('<funnel>');
+    const end = lines.indexOf('</funnel>', start + 1);
+    const header = lines.indexOf('Keyed facts:', start + 1);
+    if (start < 0 || header < start || end <= header || lines.lastIndexOf('<funnel>') !== start) return unchanged;
+    const facts = [];
+    let pos = header + 1;
+    for (; pos < end && lines[pos].startsWith('- '); pos++) {
+        const match = lines[pos].match(factLine);
+        if (!match) return unchanged;
+        const [, key, date] = match;
+        facts.push({ key, date, line: lines[pos], local: touches(key) });
+    }
+    if (pos < end && !/^(?:Episodes:|Top docs\b|Full turns for the dates requested\b)/.test(lines[pos])) return unchanged;
+    // A folder alone is not evidence of the current topic. Require a local
+    // family in the result. Small, mixed sets still need a second signal.
+    const hits = facts.filter(f => f.local).length;
+    if (!hits || (!touches(prompt) && (words.size < 3 || (facts.length < 4 && hits < 2)))) return unchanged;
+    const full = [], refs = [];
+    for (const { local, line, key, date } of facts) {
+        const tokens = focusWords(key);
+        const unique = new Set(tokens.filter(t => words.has(t)));
+        const direct = words.has(tokens[0]) || words.has(tokens[1]) || unique.size >= 2 ||
+            (words.size <= 4 && unique.size > 0) || prompt.includes(key);
+        if (local || direct || touches(line) || alwaysFull.test(focusWords(line).join(' '))) full.push(line);
+        else refs.push(key + '@' + date);
+    }
+    if (!refs.length) return unchanged;
+    const note = 'Other dated references (keyed_facts_as_of): ' + refs.join(', ');
+    lines.splice(header + 1, facts.length, ...full, note);
+    const compact = lines.join('\n');
+    return compact.length < context.length ? { context: compact, references: refs.length } : unchanged;
+}
+
+function focusProfile(home, cwd) {
+    if (!home || !isAbsolute(str(cwd))) return null;
+    const profiles = readJson(join(home, '.valorbrain', 'context-focus.json'))?.projects;
+    if (!Array.isArray(profiles)) return null;
+    try {
+        const dir = realpathSync(cwd);
+        let best = null;
+        for (const profile of profiles) {
+            if (!isAbsolute(str(profile?.root)) || !Array.isArray(profile.topics)) continue;
+            let root;
+            try { root = realpathSync(profile.root); } catch { continue; }
+            if ((dir === root || dir.startsWith(root + sep)) && root.length > (best?.root.length || 0)) {
+                best = { root, topics: profile.topics };
+            }
+        }
+        return best;
+    } catch { return null; }
+}
+
 function readPrompt(p) {
     for (const k of ['prompt', 'user_prompt', 'userPrompt', 'lastUserInput', 'message', 'query', 'text']) {
         if (typeof p?.[k] === 'string' && p[k].trim()) return p[k];
@@ -1101,6 +1169,20 @@ export async function runHook(argv, deps = {}) {
         }
         if (failure) err(failure);
         if (event === 'session_start' && context) state.contextAt = now;
+        if (event === 'prompt' && context && !failure && env.VALORBRAIN_CONTEXT_FOCUS !== 'off') {
+            const profile = focusProfile(home, payload.cwd);
+            if (profile) {
+                const focused = focusPromptFacts(context, prompt.slice(0, 8_000), profile.topics);
+                const stats = state.focusStats && typeof state.focusStats === 'object' ? state.focusStats : { prompts: 0, compacted: 0, before: 0, after: 0, references: 0 };
+                stats.prompts++;
+                if (focused.references) stats.compacted++;
+                stats.before += context.length;
+                stats.after += focused.context.length;
+                stats.references += focused.references;
+                state.focusStats = stats;
+                context = focused.context;
+            }
+        }
         saveState(home, key, state, now);
         await heal;
         return emit(renderContext(dialect, event, context, payload));

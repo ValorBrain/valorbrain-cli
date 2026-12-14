@@ -136,6 +136,34 @@ hospedados e self-hosted no mesmo arquivo, escreve uma linha por heal em
 (`npx -y @valorbrain/connect --harness <id>`). Um arquivo de hooks só
 self-hosted não é tocado pelo heal nem apagado por `--remove`/`--mcp-only`.
 
+## Contexto por projeto (experimental)
+
+Para experimentar, crie `~/.valorbrain/context-focus.json` na sua conta.
+Use caminhos absolutos e termos específicos de pelo menos quatro caracteres.
+
+```json
+{
+  "projects": [
+    { "root": "/work/atlas", "topics": ["atlas", "atlasweb"] }
+  ]
+}
+```
+
+Vale para prompts que informam o diretório de trabalho em `cwd`. Em projetos
+aninhados, o caminho mais específico prevalece. O cliente procura uma chave
+do projeto no bloco de fatos datados. Quando encontra, pode reduzir fatos de
+outras áreas a referências com chave e data. Consulte `keyed_facts_as_of`
+para recuperar o valor completo. A seleção por palavras pode errar em mudanças
+de assunto. Para voltar ao texto integral, remova o arquivo ou defina
+`VALORBRAIN_CONTEXT_FOCUS=off` no ambiente do harness.
+
+A abertura de sessão, os outros blocos de memória e o conteúdo armazenado
+no servidor permanecem intactos. O perfil e os contadores ficam na máquina.
+No estado de cada sessão em `~/.valorbrain/state/hooks/`, `focusStats` acumula
+prompts com contexto, prompts compactados, referências e comprimentos antes
+e depois em unidades UTF-16. Esses totais expiram com a sessão e não medem
+tokens, custos nem a qualidade das respostas.
+
 ## O que sai da sua máquina
 
 Página completa, por harness: <https://docs.valorbrain.com.br/docs/concepts/what-leaves-your-machine>.
