@@ -1,5 +1,20 @@
 # Changelog — @valorbrain/connect
 
+## 0.16.2 — 2026-12-14
+
+- **Auto-evolução de regras e hooks sem inanição entre harnesses.** O throttle
+  de `self-heal` (6h) agora é por harness (`lastHealByHarness` em
+  `connect-state.json`) em vez de um único relógio global da máquina: um
+  harness ativo (ex.: Codex ou Claude Code) não impede mais Kiro, Cursor,
+  Gemini CLI, OpenCode, Grok, Antigravity, Devin ou Hermes de atualizarem o
+  contrato de regras automaticamente. `heal --all` também permite atualizar
+  todos os harnesses conectados de uma vez.
+
+- **Vínculo de projeto sem editar JSON (`--project <slug|off>`).**
+  `npx @valorbrain/connect --project <slug>` associa o diretório atual ao slug
+  validado em `~/.valorbrain/context-focus.json` (0600, preservando `topics` e
+  `resume`; `--project off` limpa), sem nunca enviar caminhos locais ao motor.
+
 ## 0.16.1 — 2026-12-14
 
 - **Suporte multi-harness para foco de contexto e sessão.** `payloadWorkspace`

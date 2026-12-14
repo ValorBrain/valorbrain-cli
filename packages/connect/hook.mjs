@@ -48,7 +48,7 @@ import { dirname, isAbsolute, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** This package's version. Also its directory name under ~/.valorbrain/bin/connect/. */
-export const CLIENT_VERSION = '0.16.1';
+export const CLIENT_VERSION = '0.16.2';
 
 export const HOOK_PROTOCOL = 2;
 export const DEFAULT_API = 'https://valorbrain-api.valor.digital';
@@ -1551,14 +1551,25 @@ export function healIntervalMs(env = {}) {
 }
 
 /**
- * The self-heal throttle (`lastHealAt` in connect-state.json). True when a heal
- * is due — and then the attempt is recorded at once: a heal that fails is not
- * retried on every prompt. `force` skips the check, never the record.
+ * The self-heal throttle (`lastHealByHarness` + legacy `lastHealAt` in
+ * connect-state.json). Once `lastHealByHarness` is populated, each harness has
+ * its own 6h window so an active harness (Claude Code / Codex) never starves
+ * sibling harnesses out of automatic contract/rules self-heal. Legacy files
+ * with only `lastHealAt` keep honoring `lastHealAt` until the map exists.
  */
-export function claimHeal(home, { now = Date.now(), env = {}, force = false, patch = {} } = {}) {
+export function claimHeal(home, { now = Date.now(), env = {}, force = false, patch = {}, harness = null } = {}) {
     const state = readHealState(home);
-    if (!force && state.lastHealAt && now - state.lastHealAt < healIntervalMs(env)) return false;
-    writeHealState(home, { ...state, ...patch, lastHealAt: now });
+    const key = harness ? canonicalHarness(harness) : '';
+    const hasMap = Boolean(state.lastHealByHarness && typeof state.lastHealByHarness === 'object');
+    const last = key && hasMap ? state.lastHealByHarness[key] : state.lastHealAt;
+    if (!force && last && now - last < healIntervalMs(env)) return false;
+    const byHarness = key ? { ...(hasMap ? state.lastHealByHarness : {}), [key]: now } : state.lastHealByHarness;
+    writeHealState(home, {
+        ...state,
+        ...patch,
+        lastHealAt: now,
+        ...(byHarness ? { lastHealByHarness: byHarness } : {}),
+    });
     return true;
 }
 
@@ -1619,7 +1630,7 @@ export function kickHeal(argv, payload, deps = {}) {
     const home = deps.home ?? env.HOME ?? '';
     const harness = harnessArg(argv, env);
     if (!harness || !resolveCredentials({ argv, env, home, harness }).token) return false;
-    if (!claimHeal(home, { now: deps.now ?? Date.now(), env, force: deps.force === true })) return false;
+    if (!claimHeal(home, { now: deps.now ?? Date.now(), env, force: deps.force === true, harness })) return false;
     const engine = harness === 'kiro' ? kiroEngineFromPayload(payload) : null;
     const self = deps.self ?? fileURLToPath(import.meta.url);
     return spawnDetached(process.execPath, [join(dirname(self), 'index.mjs'), 'heal', `--harness=${harness}`, ...(engine ? [`--caller-engine=${engine}`] : [])], { env, spawnImpl: deps.spawnImpl });
