@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
-    acquireLock, codexTurnSaved, detectDialect, fallbackCue, localDecide, readCreds, removeCreds, renderCheckpoint, renderContext,
+    acquireLock, codexTurnSaved, focusPromptFacts, loadState, detectDialect, fallbackCue, localDecide, readCreds, removeCreds, renderCheckpoint, renderContext,
     renderSilentStop, requestTimeoutMs, resolveCredentials, runHook, sessionKey, writeCreds, DEFAULT_POLICY,
 } from '../hook.mjs';
 
@@ -158,6 +158,140 @@ test('removing one harness keeps the others; the file goes with the last', () =>
 
 // ── context moments ────────────────────────────────────────────────────────
 
+const focusFixture = [
+    'Changed facts stay here', '<funnel>', 'Keyed facts:',
+    '- atlas.site@2026-11-30: The new site is active.',
+    '- ops.storage@2026-11-12: The file server was upgraded on Friday after maintenance.',
+    '- misc.security@2026-11-02: Private networks only.',
+    '- misc.old@2026-11-01: Nunca remova a revisão.',
+    '- docs.remote@2026-11-30: Atlas migration in progress.',
+    'Episodes:', '- unrelated prose', '</funnel>', 'Other blocks',
+].join('\n');
+
+test('focus keeps local, sensitive and requested facts and preserves surrounding blocks', () => {
+    const r = focusPromptFacts(focusFixture, 'Atlas site', ['atlas']);
+    assert.equal(r.references, 1);
+    assert.equal(r.context, focusFixture
+        .replace(/^- ops\.storage.+\n/m, '')
+        .replace('Episodes:', 'Other dated references (keyed_facts_as_of): ops.storage@2026-11-12\nEpisodes:'));
+    for (const prompt of ['Atlas storage', 'atlas ops.storage', 'continue', 'vamos mudar o foco para storage']) {
+        assert.equal(focusPromptFacts(focusFixture, prompt, ['atlas']).context, focusFixture);
+    }
+});
+
+test('focus leaves unanchored, ambiguous, multiline and unfamiliar formats intact', () => {
+    for (const context of [
+        focusFixture.replace('atlas.site', 'other.site'),
+        focusFixture.replace('Episodes:', '  continuation'),
+        focusFixture.replace('ops.storage@', 'no date '),
+        focusFixture + '\n<funnel>\n</funnel>',
+        focusFixture.replace('</funnel>', ''),
+        focusFixture.replace('Keyed facts:', 'News:'),
+    ]) {
+        assert.deepEqual(focusPromptFacts(context, 'Atlas site', ['atlas']), { context, references: 0 });
+    }
+    assert.equal(focusPromptFacts(focusFixture, 'atlas', [null, false, 'it']).context, focusFixture);
+});
+
+test('focus is scoped by longest real directory, opt-in and prompt-only, with local counters', async () => {
+    const h = withCreds(home());
+    const root = join(h, 'app'), child = join(root, 'sub'), sibling = join(h, 'app2');
+    mkdirSync(child, { recursive: true });
+    mkdirSync(sibling);
+    const config = join(h, '.valorbrain', 'context-focus.json');
+    const call = async (session_id, cwd, enabled, env = {}, start = false) => {
+        const path = '/api/v1/hooks/cue';
+        const fake = api({ [path]: () => ({ ok: true, context: focusFixture }) });
+        const payload = { session_id, cwd, prompt: 'Atlas site', hook_event_name: start ? 'SessionStart' : 'UserPromptSubmit' };
+        const r = await run([start ? 'session-start' : 'prompt', '--harness=codex'], { h, fake, payload, env });
+        const context = JSON.parse(r.out).hookSpecificOutput.additionalContext;
+        assert.equal(fake.calls.filter(c => c.path === path).length, 1);
+        assert.equal(JSON.stringify(fake.calls).includes(root), false);
+        const stats = loadState(h, sessionKey('codex', payload), T0).focusStats;
+        if (enabled) {
+            assert.equal(context, focusPromptFacts(focusFixture, 'Atlas site', ['atlas']).context);
+            assert.deepEqual(stats, { prompts: 1, compacted: 1, before: focusFixture.length, after: context.length, references: 1, changed: 0, revisited: 0, resumeHints: 0 });
+        } else {
+            assert.equal(context, focusFixture);
+            assert.equal(stats, undefined);
+        }
+    };
+    await call('default', child, false);
+    writeFileSync(config, '{');
+    await call('broken', child, false);
+    writeFileSync(config, JSON.stringify({ projects: [
+        null, { root: 'app', topics: ['atlas'] }, { root, topics: ['atlas'] }, { root: h + '/missing', topics: [] },
+    ] }));
+    await call('sibling', sibling, false);
+    await call('relative', 'app', false);
+    await call('off', root, false, { VALORBRAIN_CONTEXT_FOCUS: 'off' });
+    await call('start', root, false, {}, true);
+    await call('subdir', child, true);
+    writeFileSync(config, JSON.stringify({ projects: [{ root, topics: ['other'] }, { root: child, topics: ['atlas'] }] }));
+    await call('specific', child, true);
+});
+
+function focusRunner(resume) {
+    const h = withCreds(home());
+    writeFileSync(join(h, '.valorbrain', 'context-focus.json'), JSON.stringify({
+        projects: [{ root: h, topics: ['atlas'], resume }],
+    }));
+    return async (prompt, { context = focusFixture, env, harness = 'codex', session_id = 'pilot' } = {}) => {
+        const fake = api({ '/api/v1/hooks/cue': () => ({ ok: true, context }) });
+        const payload = { session_id, cwd: h, hook_event_name: 'UserPromptSubmit', prompt };
+        const r = await run(['prompt', '--harness=' + harness], { h, fake, payload, env });
+        assert.equal(fake.calls.filter(c => c.path === '/api/v1/hooks/cue').length, 1);
+        assert.ok(!JSON.stringify(fake.calls).includes('rollout-7'));
+        const state = loadState(h, sessionKey(harness === 'claude-code' ? 'claude' : harness, payload), T0);
+        return { context: JSON.parse(r.out).hookSpecificOutput.additionalContext, state };
+    };
+}
+
+test('focus preserves a changed reference, even for a correction on the same day', async () => {
+    for (const context of [focusFixture.replace('11-12', '11-13'), focusFixture.replace('Friday', 'Sunday')]) {
+        const send = focusRunner();
+        const first = await send('atlas');
+        assert.equal(Object.keys(first.state.focusRefs).length, 1);
+        assert.doesNotMatch(JSON.stringify(first.state), /ops\.storage|Friday|vbm_secret/);
+        const second = await send('atlas', { context });
+        assert.equal(second.context, context);
+        assert.equal(second.state.focusStats.changed, 1);
+        assert.equal(second.state.focusRefs, undefined);
+    }
+});
+
+test('focus signals a direct follow-up without inferring that the previous decision was wrong', async () => {
+    const send = focusRunner();
+    await send('atlas');
+    const hit = await send('ops.storage');
+    assert.equal(hit.context, focusFixture);
+    assert.equal(hit.state.focusStats.revisited, 1);
+    assert.equal((await send('ops.storage')).state.focusStats.revisited, 1);
+    await send('atlas');
+    assert.equal((await send('ops.storage', { env: { VALORBRAIN_TOKEN: 'new-account' } })).state.focusStats.revisited, 1);
+    assert.equal((await send('atlas', { session_id: '' })).state.focusRefs, undefined);
+});
+
+test('resume hints require a matching topic, explicit continuation and locally selected harness', async () => {
+    const config = { topic: 'orion', session: 'rollout-7', harnesses: ['codex', 'claude-code'] };
+    const send = focusRunner(config);
+    for (const prompt of ['Continue Atlas', 'Orion', 'Não continuar Orion', 'Continue', 'Continue Orion não', 'Continue Atlas e Orion']) {
+        assert.doesNotMatch((await send(prompt)).context, /rollout-7/);
+    }
+    const hint = await send('Pode continuar evoluindo Orion');
+    assert.ok(hint.context.startsWith(focusFixture));
+    assert.match(hint.context, /valorbrain__task_state action="read" session="rollout-7"/);
+    assert.equal(hint.state.focusStats.resumeHints, 1);
+    assert.doesNotMatch(JSON.stringify(hint.state), /rollout-7/);
+    assert.equal((await send('Resume Orion')).context, focusFixture);
+    assert.match((await send('Resume Orion', { harness: 'claude-code' })).context, /session="rollout-7"/);
+    assert.equal((await send('Resume Orion', { session_id: 'b', env: { VALORBRAIN_CONTEXT_FOCUS: 'off' } })).context, focusFixture);
+    for (const bad of [{ session: 'malformed"\n' }, { harnesses: ['kiro'] }, { session: ['invalid'] }]) {
+        const other = focusRunner({ ...config, ...bad });
+        assert.equal((await other('Continue Orion')).context, focusFixture);
+    }
+});
+
 test('prompt: LLM-free cue, token only in the Authorization header', async () => {
     const h = withCreds(home());
     const fake = api({ '/api/v1/hooks/cue': () => ({ ok: true, context: '<vault-context>x</vault-context>', policy: DEFAULT_POLICY }) });
@@ -271,6 +405,27 @@ test('Codex: an early save resets the window before a follow-up can trigger a re
     await stop('next', 14);
     assert.equal(JSON.parse((await stop('due', 18)).out).decision, 'block');
     assert.equal(fake.calls[0].body.state.last_checkpoint_at, T0 + 7 * MIN);
+});
+
+test('Codex: a next step must follow a verified checkpoint on the same ledger', () => {
+    const h = home();
+    const { payload, write } = codexRollout(h);
+    const checkpoint = { ...progress, arguments: { action: 'ledger_checkpoint', session: 'one' },
+        result: { content: [{ type: 'text', text: '✓ Checkpoint 2 recorded. Name what it unblocks next (action ledger_next).' }] } };
+    const next = { ...progress, arguments: { action: 'ledger_next', session: 'one', next: 'Review' },
+        result: { content: [{ type: 'text', text: 'Next: Review' }] } };
+    write(checkpoint, next, used);
+    assert.equal(codexTurnSaved(payload, h), true);
+    assert.equal(codexTurnSaved(payload, h, { VALORBRAIN_SEND_TRANSCRIPT: 'off' }), false);
+    for (const items of [
+        [next], [progress, next], [checkpoint, { ...next, status: 'failed' }],
+        [checkpoint, { ...next, arguments: { ...next.arguments, session: 'two' } }],
+        [checkpoint, { ...next, arguments: { ...next.arguments, next: 'Publish' } }],
+        [checkpoint, { ...next, result: { ...next.result, isError: true } }],
+    ]) {
+        write(...items, used);
+        assert.equal(codexTurnSaved(payload, h), false);
+    }
 });
 
 test('Codex: only a confirmed durable write counts, not usage or a write attempt', () => {

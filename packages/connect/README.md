@@ -136,6 +136,71 @@ hospedados e self-hosted no mesmo arquivo, escreve uma linha por heal em
 (`npx -y @valorbrain/connect --harness <id>`). Um arquivo de hooks só
 self-hosted não é tocado pelo heal nem apagado por `--remove`/`--mcp-only`.
 
+## Contexto por projeto (experimental)
+
+Para experimentar, crie `~/.valorbrain/context-focus.json` na sua conta.
+Use caminhos absolutos e termos específicos de pelo menos quatro caracteres.
+
+```json
+{
+  "projects": [
+    { "root": "/work/atlas", "topics": ["atlas", "atlasweb"] }
+  ]
+}
+```
+
+Vale para prompts que informam o diretório de trabalho em `cwd`. Em projetos
+aninhados, o caminho mais específico prevalece. O cliente procura uma chave
+do projeto no bloco de fatos datados. Quando encontra, pode reduzir fatos de
+outras áreas a referências com chave e data. Consulte `keyed_facts_as_of`
+para recuperar o valor completo. A seleção por palavras pode errar em mudanças
+de assunto. Para voltar ao texto integral, remova o arquivo ou defina
+`VALORBRAIN_CONTEXT_FOCUS=off` no ambiente do harness.
+
+A abertura de sessão, os outros blocos de memória e o conteúdo armazenado
+no servidor permanecem intactos. O perfil e os contadores ficam na máquina.
+No estado de cada sessão em `~/.valorbrain/state/hooks/`, `focusStats` acumula
+prompts com contexto, prompts compactados, referências e comprimentos antes
+e depois em unidades UTF-16. Esses totais expiram com a sessão e não medem
+tokens, custos nem a qualidade das respostas.
+
+### Retomar uma tarefa em outro cliente
+
+Se quiser sugerir uma tarefa compartilhada, inclua `resume` no projeto.
+
+```json
+{
+  "root": "/work/atlas",
+  "topics": ["atlas"],
+  "resume": {
+    "topic": "orion",
+    "session": "rollout-7",
+    "harnesses": ["codex", "claude-code"]
+  }
+}
+```
+
+Em “Pode continuar Orion”, os clientes selecionados recebem uma referência
+local a `task_state` com o nome da sessão. Escolha um identificador que possa
+ser mostrado aos modelos e contas desses clientes. A referência aparece uma
+vez por sessão identificada, quando há contexto. O hook não busca, copia ou
+executa a tarefa. Confira o objetivo e o escopo do registro na conta em uso.
+O servidor precisa oferecer `ledger_only` para a leitura sem metas. Em versões
+anteriores, use `action="read"` com `session`.
+
+Ao citar o assunto alternativo, o cliente preserva os fatos por extenso.
+Se um fato reduzido reaparecer com texto ou data diferente no próximo contexto
+elegível, o novo valor também fica por extenso. Para comparar, o cliente mantém
+no estado local até 32 pares de assinaturas HMAC truncadas por sessão, vinculadas
+à credencial, ao diretório e à sessão. O texto e as chaves dos fatos não fazem
+parte desses pares. A comparação recomeça na abertura de sessão.
+
+Os contadores adicionais são `changed` (referências alteradas), `revisited`
+(referências idênticas com correspondência direta no pedido seguinte) e
+`resumeHints` (sugestões de retomada). Uma nova menção é um sinal para revisão.
+Ela não prova erro e não gera ticket automático. O total depois da seleção
+inclui a sugestão de retomada e pode superar o original.
+
 ## O que sai da sua máquina
 
 Página completa, por harness: <https://docs.valorbrain.com.br/docs/concepts/what-leaves-your-machine>.
@@ -155,7 +220,11 @@ Página completa, por harness: <https://docs.valorbrain.com.br/docs/concepts/wha
   sentidos (`VALORBRAIN_CHECKPOINT=on` religa). No Gemini CLI a variável vale
   também, menos num runner do GitHub (veja "Gemini CLI e o ambiente dos hooks"
   abaixo); ali só o arquivo vale.
-- **Transcript da sessão**: só com opt-in, desligado por padrão. Liga por
+  No Codex, o checkpoint pode verificar localmente os últimos 256 KiB do
+  arquivo da sessão para reconhecer uma gravação confirmada no turno.
+  Essa verificação não envia o conteúdo. Desligar explicitamente o transcript
+  ou o checkpoint também desativa a verificação local.
+- **Envio do transcript da sessão**: só com opt-in, desligado por padrão. Liga por
   harness com `npx -y @valorbrain/connect --harness <id> --transcript on`
   (grava `send_transcript: true`; `--transcript off` desliga), ou na máquina
   inteira com `VALORBRAIN_SEND_TRANSCRIPT=on|off`, que vence o arquivo nos dois

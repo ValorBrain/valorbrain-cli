@@ -39,16 +39,16 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import {
     appendFileSync, chmodSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync,
     readSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
-import { dirname, join, sep } from 'node:path';
+import { dirname, isAbsolute, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** This package's version. Also its directory name under ~/.valorbrain/bin/connect/. */
-export const CLIENT_VERSION = '0.15.3';
+export const CLIENT_VERSION = '0.16.0';
 
 export const HOOK_PROTOCOL = 2;
 export const DEFAULT_API = 'https://valorbrain-api.valor.digital';
@@ -880,6 +880,138 @@ async function runExtraction(api, token, name, payload, fetchImpl, { withTranscr
 
 // ─── main ────────────────────────────────────────────────────────────────────
 
+// Presentation only. Profiles are operator-owned and local. They never alter
+// retrieval, permissions or what the harness sends to the server.
+const focusWords = text => str(text).normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().match(/[a-z0-9]+/g) || [];
+const alwaysFull = /\b(?:security|seguranca|credentials?|credencia(?:is|l)|secrets?|segredo|revoked|forbidden|never|must|restricao|bloqueio|obrigatorio|consentimento|consent|critical|privacy|privacidade|lgpd|governanca|acesso|permissao|permissoes|safety|risco|alerta|superseded|revogad[ao]|handoff|preferencia|preferences|checkpoint|proibid[ao]|nunca)\b/;
+const factLine = /^- ([\w.-]+)@(\d{4}-\d\d-\d\d): (.+)$/;
+
+export function focusPromptFacts(context, prompt, topics, audit) {
+    const unchanged = { context, references: 0 };
+    if (!Array.isArray(topics) || !topics.length || !context.includes('<funnel>')) return unchanged;
+    const aliases = new Set(topics.flatMap(focusWords).filter(w => w.length >= 4));
+    if (!aliases.size) return unchanged;
+    const words = new Set(focusWords(prompt).filter(w => w.length >= 4));
+    const touches = text => focusWords(text).some(w => aliases.has(w));
+    // Do not rewrite free-form prose, changed-fact banners or multiline entries.
+    const lines = context.split('\n');
+    const start = lines.indexOf('<funnel>');
+    const end = lines.indexOf('</funnel>', start + 1);
+    const header = lines.indexOf('Keyed facts:', start + 1);
+    if (start < 0 || header < start || end <= header || lines.lastIndexOf('<funnel>') !== start) return unchanged;
+    const facts = [];
+    let pos = header + 1;
+    for (; pos < end && lines[pos].startsWith('- '); pos++) {
+        const match = lines[pos].match(factLine);
+        if (!match) return unchanged;
+        const [, key, date] = match;
+        facts.push({ key, date, line: lines[pos], local: touches(key) });
+    }
+    if (pos < end && !/^(?:Episodes:|Top docs\b|Full turns for the dates requested\b)/.test(lines[pos])) return unchanged;
+    // A folder alone is not evidence of the current topic. Require a local
+    // family in the result. Small, mixed sets still need a second signal.
+    const hits = facts.filter(f => f.local).length;
+    const eligible = hits && (touches(prompt) || (words.size >= 3 && (facts.length >= 4 || hits >= 2)));
+    const full = [], refs = [];
+    for (const fact of facts) {
+        const { local, line, key } = fact;
+        const tokens = focusWords(key);
+        const unique = new Set(tokens.filter(t => words.has(t)));
+        const direct = words.has(tokens[0]) || words.has(tokens[1]) || unique.size >= 2 ||
+            (words.size <= 4 && unique.size > 0) || prompt.includes(key);
+        if (audit?.protect(fact, direct) || !eligible || local || direct || touches(line) || alwaysFull.test(focusWords(line).join(' '))) full.push(line);
+        else refs.push(fact);
+    }
+    if (!refs.length) return unchanged;
+    const note = 'Other dated references (keyed_facts_as_of): ' + refs.map(f => f.key + '@' + f.date).join(', ');
+    lines.splice(header + 1, facts.length, ...full, note);
+    const compact = lines.join('\n');
+    if (compact.length >= context.length) return unchanged;
+    audit?.shortened(refs);
+    return { context: compact, references: refs.length };
+}
+
+function focusProfile(home, cwd) {
+    if (!home || !isAbsolute(str(cwd))) return null;
+    const profiles = readJson(join(home, '.valorbrain', 'context-focus.json'))?.projects;
+    if (!Array.isArray(profiles)) return null;
+    try {
+        const dir = realpathSync(cwd);
+        let best = null;
+        for (const profile of profiles) {
+            if (!isAbsolute(str(profile?.root)) || !Array.isArray(profile.topics)) continue;
+            let root;
+            try { root = realpathSync(profile.root); } catch { continue; }
+            if ((dir === root || dir.startsWith(root + sep)) && root.length > (best?.root.length || 0)) {
+                best = { root, topics: profile.topics, resume: profile.resume };
+            }
+        }
+        return best;
+    } catch { return null; }
+}
+
+// Only the immediately preceding set of shortened facts can trigger a
+// follow-up signal. Scope opaque fingerprints to this account, project and
+// session. They cannot be used to retrieve content from another harness.
+function applyFocus(context, prompt, profile, state, key, creds, dialect, harness, sessionId) {
+    const stats = {};
+    for (const field of ['prompts', 'compacted', 'before', 'after', 'references', 'changed', 'revisited', 'resumeHints']) {
+        const n = state.focusStats?.[field];
+        stats[field] = Number.isSafeInteger(n) && n >= 0 ? n : 0;
+    }
+    const scope = JSON.stringify([creds.api, profile.root, key]);
+    const tag = value => createHmac('sha256', creds.token).update(scope).update(value).digest('hex').slice(0, 32);
+    const previous = sessionId ? state.focusRefs : null;
+    const changed = new Set(), revisited = new Set();
+    const next = {};
+    const words = focusWords(prompt);
+    const { resume } = profile;
+    const topicMatch = /^[a-z0-9]{4,48}$/.test(str(resume?.topic)) && words.includes(resume.topic);
+    // An explicitly named side project takes priority over the directory.
+    const aliases = profile.topics.flatMap(focusWords);
+    const outside = topicMatch && !aliases.includes(resume.topic);
+    const mixed = outside && aliases.some(alias => words.includes(alias));
+    const preview = focusPromptFacts(context, prompt, outside ? [] : profile.topics, {
+        protect(fact, direct) {
+            const id = tag('key:' + fact.key);
+            if (!previous?.[id]) return false;
+            if (previous[id] !== tag('line:' + fact.line)) changed.add(id);
+            else if (direct) revisited.add(id);
+            return changed.has(id);
+        },
+        shortened(facts) {
+            if (!sessionId) return;
+            for (const fact of facts.slice(0, 32)) next[tag('key:' + fact.key)] = tag('line:' + fact.line);
+        },
+    });
+    if (Object.keys(next).length) state.focusRefs = next;
+    else delete state.focusRefs;
+    stats.changed += changed.size;
+    stats.revisited += revisited.size;
+    stats.prompts++;
+    if (preview.references) stats.compacted++;
+    stats.before += context.length;
+    stats.references += preview.references;
+    let result = preview.context;
+    // An operator may explicitly point selected clients at a shared ledger.
+    // Never put the hint into the server request, fetch it here, or treat
+    // another agent's record as authorization to act.
+    if (sessionId && topicMatch && !mixed && Array.isArray(resume.harnesses) && resume.harnesses.includes(harness) &&
+        typeof resume.session === 'string' && /^[a-z0-9][a-z0-9_-]{1,63}$/.test(resume.session) &&
+        /^(?:(?:pode|vamos|please) )?(?:continuar?|continue|retom[ae]|retomar|resume|prosseguir|prossiga)\b/.test(words.join(' ')) &&
+        !words.some(w => ['nao', 'never', 'stop', 'cancelar'].includes(w)) &&
+        state.focusResume !== tag('resume:' + resume.session) && !context.includes(resume.session)) {
+        result += '\nLocal resume reference: ' + toolPrefixFor(dialect) + 'task_state action="read" session="' +
+            resume.session + '" (ledger_only=true if supported). Verify the task, scope and current state before using it.';
+        state.focusResume = tag('resume:' + resume.session);
+        stats.resumeHints++;
+    }
+    stats.after += result.length;
+    state.focusStats = stats;
+    return result;
+}
+
 function readPrompt(p) {
     for (const k of ['prompt', 'user_prompt', 'userPrompt', 'lastUserInput', 'message', 'query', 'text']) {
         if (typeof p?.[k] === 'string' && p[k].trim()) return p[k];
@@ -1050,12 +1182,15 @@ export async function runHook(argv, deps = {}) {
             state.awaiting = false; // a new user prompt ends any pending continuation
             if (dialect === 'antigravity') state.lastPrompt = readPrompt(payload);
         } else {
+            delete state.focusResume;
+            delete state.focusRefs;
             gcState(home, now);
         }
         const injectable = dialect !== 'grok' && !(dialect === 'cursor' && event === 'prompt');
         const duplicate = event === 'session_start' && typeof state.contextAt === 'number' && now - state.contextAt < 20_000;
         const prompt = event === 'prompt' ? readPrompt(payload) : '';
         if (!injectable || duplicate || (event === 'prompt' && (!prompt.trim() || !promptSharing(home, harness, env)))) {
+            if (event === 'prompt') delete state.focusRefs;
             saveState(home, key, state, now);
             await heal;
             return emit(renderContext(dialect, event, '', payload));
@@ -1101,6 +1236,12 @@ export async function runHook(argv, deps = {}) {
         }
         if (failure) err(failure);
         if (event === 'session_start' && context) state.contextAt = now;
+        if (event === 'prompt') {
+            const profile = context && !failure && env.VALORBRAIN_CONTEXT_FOCUS !== 'off' && focusProfile(home, payload.cwd);
+            if (profile) {
+                context = applyFocus(context, prompt.slice(0, 8_000), profile, state, key, creds, dialect, harness, sessionId);
+            } else delete state.focusRefs;
+        }
         saveState(home, key, state, now);
         await heal;
         return emit(renderContext(dialect, event, context, payload));
@@ -1261,7 +1402,7 @@ function savedWork(item) {
 // bounded local tail at Stop when checkpoints are enabled. Never send or log the tail.
 export function codexTurnSaved(payload, home, env = {}) {
     const { session_id: thread, turn_id: turn, transcript_path: path } = payload;
-    if (!str(thread) || !str(turn) || !str(path) || !home) return false;
+    if (!str(thread) || !str(turn) || !str(path) || !home || transcriptChoice(home, 'codex', env) === false) return false;
     let fd;
     try {
         const sessions = realpathSync(join(env.CODEX_HOME || join(home, '.codex'), 'sessions'));
@@ -1274,6 +1415,7 @@ export function codexTurnSaved(payload, home, env = {}) {
         const tail = Buffer.alloc(length);
         if (readSync(fd, tail, 0, length, stat.size - length) !== length) return false;
         const lines = tail.toString('utf8').split('\n');
+        let nextSession = null;
         // A truncated first line and an incomplete last record are not receipts.
         for (let i = lines.length - 1; i >= (length < stat.size ? 1 : 0); --i) {
             if (!lines[i]) continue;
@@ -1289,6 +1431,18 @@ export function codexTurnSaved(payload, home, env = {}) {
             if (item?.type !== 'McpToolCall' || item.server !== 'valorbrain' || item.status !== 'completed') return false;
             if (item.tool === 'memory_used' && item.result?.structuredContent?.receipt?.recording === 'persisted'
                 && !item.result.isError) continue;
+            // The engine asks for ledger_next immediately after a checkpoint.
+            // Its acknowledgement alone is not evidence of a checkpoint.
+            if (nextSession !== null) {
+                return item.tool === 'task_state' && item.arguments?.action === 'ledger_checkpoint'
+                    && (item.arguments.session ?? '') === nextSession && savedWork(item);
+            }
+            if (item.tool === 'task_state' && item.arguments?.action === 'ledger_next'
+                && str(item.arguments.next) && !item.result?.isError && !item.result?.structuredContent?.error
+                && item.result?.content?.some(c => c.type === 'text' && c.text === 'Next: ' + item.arguments.next)) {
+                nextSession = item.arguments.session ?? '';
+                continue;
+            }
             return savedWork(item);
         }
     } catch { /* missing, incomplete, or unfamiliar rollout: keep normal Stop */ }
