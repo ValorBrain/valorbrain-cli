@@ -48,7 +48,7 @@ import { dirname, isAbsolute, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** This package's version. Also its directory name under ~/.valorbrain/bin/connect/. */
-export const CLIENT_VERSION = '0.16.0';
+export const CLIENT_VERSION = '0.16.1';
 
 export const HOOK_PROTOCOL = 2;
 export const DEFAULT_API = 'https://valorbrain-api.valor.digital';
@@ -567,11 +567,31 @@ function stateDir(home) {
     return join(home, '.valorbrain', 'state', 'hooks');
 }
 
+/**
+ * Workspace directory reported by any harness dialect: standard `cwd`,
+ * Antigravity `workspacePaths`, Cursor `workspace_roots`, Grok `workspaceRoot`,
+ * and harness project env vars. Never sent to the server by default.
+ */
+export function payloadWorkspace(payload, env = {}) {
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const agy = Array.isArray(p.workspacePaths) ? str(p.workspacePaths[0]) : '';
+    const cur = Array.isArray(p.workspace_roots) ? str(p.workspace_roots[0]) : '';
+    return str(p.cwd)
+        || str(p.working_dir)
+        || str(p.workingDir)
+        || str(p.workspaceRoot)
+        || agy
+        || cur
+        || str(env.CURSOR_PROJECT_DIR)
+        || str(env.GEMINI_PROJECT_DIR)
+        || str(env.CLAUDE_PROJECT_DIR)
+        || str(env.DEVIN_PROJECT_DIR);
+}
+
 export function sessionKey(dialect, payload, env = {}) {
     const p = payload && typeof payload === 'object' ? payload : {};
     const sid = str(p.session_id) || str(p.sessionId) || str(p.conversation_id) || str(p.conversationId) || str(env.GEMINI_SESSION_ID);
-    const ws = Array.isArray(p.workspacePaths) ? str(p.workspacePaths[0]) : '';
-    const where = sid || `cwd:${str(p.cwd) || str(p.workspaceRoot) || ws || str(env.CURSOR_PROJECT_DIR) || process.cwd()}`;
+    const where = sid || `cwd:${payloadWorkspace(p, env) || process.cwd()}`;
     return createHash('sha256').update(`${dialect}\n${where}`).digest('hex').slice(0, 24);
 }
 
@@ -880,12 +900,21 @@ async function runExtraction(api, token, name, payload, fetchImpl, { withTranscr
 
 // ─── main ────────────────────────────────────────────────────────────────────
 
-// Presentation only. Profiles are operator-owned and local. They never alter
-// retrieval, permissions or what the harness sends to the server.
+// Presentation + opt-in project slug. Profiles are operator-owned and local.
+// Local directories and resume hints never leave the machine; only an explicit,
+// strictly validated `project` slug (or `VALORBRAIN_PROJECT`) is sent to the engine.
 const focusWords = text => str(text).normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .toLowerCase().match(/[a-z0-9]+/g) || [];
 const alwaysFull = /\b(?:security|seguranca|credentials?|credencia(?:is|l)|secrets?|segredo|revoked|forbidden|never|must|restricao|bloqueio|obrigatorio|consentimento|consent|critical|privacy|privacidade|lgpd|governanca|acesso|permissao|permissoes|safety|risco|alerta|superseded|revogad[ao]|handoff|preferencia|preferences|checkpoint|proibid[ao]|nunca)\b/;
 const factLine = /^- ([\w.-]+)@(\d{4}-\d\d-\d\d): (.+)$/;
+const trailingWarningLine = /^⚠️?\s+/;
+const compactedRefsPrefix = 'Other dated references (keyed_facts_as_of): ';
+const PROJECT_SLUG_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/i;
+
+export function validProjectSlug(raw) {
+    const v = str(raw);
+    return PROJECT_SLUG_RE.test(v) ? v.toLowerCase() : '';
+}
 
 export function focusPromptFacts(context, prompt, topics, audit) {
     const unchanged = { context, references: 0 };
@@ -901,18 +930,38 @@ export function focusPromptFacts(context, prompt, topics, audit) {
     const header = lines.indexOf('Keyed facts:', start + 1);
     if (start < 0 || header < start || end <= header || lines.lastIndexOf('<funnel>') !== start) return unchanged;
     const facts = [];
+    const trailingNotes = [];
+    let existingRefs = [];
     let pos = header + 1;
-    for (; pos < end && lines[pos].startsWith('- '); pos++) {
-        const match = lines[pos].match(factLine);
-        if (!match) return unchanged;
-        const [, key, date] = match;
-        facts.push({ key, date, line: lines[pos], local: touches(key) });
+    let seenTail = false;
+    for (; pos < end; pos++) {
+        const line = lines[pos];
+        if (/^(?:Episodes:|Top docs\b|Full turns for the dates requested\b|## )/.test(line)) break;
+        if (line.startsWith(compactedRefsPrefix)) {
+            if (seenTail && existingRefs.length) return unchanged;
+            seenTail = true;
+            existingRefs = line.slice(compactedRefsPrefix.length).split(',').map(s => s.trim()).filter(Boolean);
+            continue;
+        }
+        if (trailingWarningLine.test(line)) {
+            seenTail = true;
+            trailingNotes.push(line);
+            continue;
+        }
+        if (!seenTail && line.startsWith('- ')) {
+            const match = line.match(factLine);
+            if (!match) return unchanged;
+            const [, key, date] = match;
+            facts.push({ key, date, line, local: touches(key) });
+            continue;
+        }
+        return unchanged;
     }
-    if (pos < end && !/^(?:Episodes:|Top docs\b|Full turns for the dates requested\b)/.test(lines[pos])) return unchanged;
     // A folder alone is not evidence of the current topic. Require a local
     // family in the result. Small, mixed sets still need a second signal.
     const hits = facts.filter(f => f.local).length;
     const eligible = hits && (touches(prompt) || (words.size >= 3 && (facts.length >= 4 || hits >= 2)));
+    const warningText = trailingNotes.join('\n');
     const full = [], refs = [];
     for (const fact of facts) {
         const { local, line, key } = fact;
@@ -920,12 +969,14 @@ export function focusPromptFacts(context, prompt, topics, audit) {
         const unique = new Set(tokens.filter(t => words.has(t)));
         const direct = words.has(tokens[0]) || words.has(tokens[1]) || unique.size >= 2 ||
             (words.size <= 4 && unique.size > 0) || prompt.includes(key);
-        if (audit?.protect(fact, direct) || !eligible || local || direct || touches(line) || alwaysFull.test(focusWords(line).join(' '))) full.push(line);
+        const warned = warningText.length > 0 && warningText.includes(key);
+        if (audit?.protect(fact, direct) || !eligible || local || direct || warned || touches(line) || alwaysFull.test(focusWords(line).join(' '))) full.push(line);
         else refs.push(fact);
     }
     if (!refs.length) return unchanged;
-    const note = 'Other dated references (keyed_facts_as_of): ' + refs.map(f => f.key + '@' + f.date).join(', ');
-    lines.splice(header + 1, facts.length, ...full, note);
+    const mergedRefs = [...new Set([...existingRefs, ...refs.map(f => f.key + '@' + f.date)])];
+    const note = compactedRefsPrefix + mergedRefs.join(', ');
+    lines.splice(header + 1, pos - (header + 1), ...full, note, ...trailingNotes);
     const compact = lines.join('\n');
     if (compact.length >= context.length) return unchanged;
     audit?.shortened(refs);
@@ -940,11 +991,13 @@ function focusProfile(home, cwd) {
         const dir = realpathSync(cwd);
         let best = null;
         for (const profile of profiles) {
-            if (!isAbsolute(str(profile?.root)) || !Array.isArray(profile.topics)) continue;
+            const hasTopics = Array.isArray(profile?.topics);
+            const project = validProjectSlug(profile?.project);
+            if (!isAbsolute(str(profile?.root)) || (!hasTopics && !project)) continue;
             let root;
             try { root = realpathSync(profile.root); } catch { continue; }
             if ((dir === root || dir.startsWith(root + sep)) && root.length > (best?.root.length || 0)) {
-                best = { root, topics: profile.topics, resume: profile.resume };
+                best = { root, topics: hasTopics ? profile.topics : [], project, resume: profile.resume };
             }
         }
         return best;
@@ -997,7 +1050,7 @@ function applyFocus(context, prompt, profile, state, key, creds, dialect, harnes
     // An operator may explicitly point selected clients at a shared ledger.
     // Never put the hint into the server request, fetch it here, or treat
     // another agent's record as authorization to act.
-    if (sessionId && topicMatch && !mixed && Array.isArray(resume.harnesses) && resume.harnesses.includes(harness) &&
+    if (sessionId && topicMatch && !mixed && Array.isArray(resume.harnesses) && resume.harnesses.some(h => canonicalHarness(h) === harness) &&
         typeof resume.session === 'string' && /^[a-z0-9][a-z0-9_-]{1,63}$/.test(resume.session) &&
         /^(?:(?:pode|vamos|please) )?(?:continuar?|continue|retom[ae]|retomar|resume|prosseguir|prossiga)\b/.test(words.join(' ')) &&
         !words.some(w => ['nao', 'never', 'stop', 'cancelar'].includes(w)) &&
@@ -1201,6 +1254,9 @@ export async function runHook(argv, deps = {}) {
         // Stop that ends the turn still counts it instead of misreading a
         // stale awaiting flag as our continuation.
         saveState(home, key, state, now);
+        const focusOff = env.VALORBRAIN_CONTEXT_FOCUS === 'off';
+        const profile = event === 'prompt' && !focusOff ? focusProfile(home, payloadWorkspace(payload, env)) : null;
+        const project = event === 'prompt' ? (validProjectSlug(env.VALORBRAIN_PROJECT) || (profile?.project ?? '')) : '';
         let context = '';
         let failure = '';
         try {
@@ -1211,6 +1267,7 @@ export async function runHook(argv, deps = {}) {
                     // The engine keeps 8k chars and caps the body at 64 KB: a
                     // pasted log must not become a 413 and lose recall.
                     ...(event === 'prompt' ? { prompt: prompt.slice(0, 8_000) } : {}),
+                    ...(project ? { project } : {}),
                     ...(typeof payload.source === 'string' ? { source: payload.source } : {}),
                 });
                 if (r.status === 404 || r.status === 405) writeCaps(home, creds.api, { cue: false, cueCheckedAt: now });
@@ -1237,8 +1294,7 @@ export async function runHook(argv, deps = {}) {
         if (failure) err(failure);
         if (event === 'session_start' && context) state.contextAt = now;
         if (event === 'prompt') {
-            const profile = context && !failure && env.VALORBRAIN_CONTEXT_FOCUS !== 'off' && focusProfile(home, payload.cwd);
-            if (profile) {
+            if (context && !failure && profile) {
                 context = applyFocus(context, prompt.slice(0, 8_000), profile, state, key, creds, dialect, harness, sessionId);
             } else delete state.focusRefs;
         }
@@ -1321,6 +1377,7 @@ export async function runHook(argv, deps = {}) {
     async function checkpointFor(st) {
         let cue = null;
         let reset = false;
+        let resetAt = null;
         if (cueKnownMissing) {
             cue = fallbackCue(toolPrefixFor(dialect));
         } else {
@@ -1347,6 +1404,7 @@ export async function runHook(argv, deps = {}) {
                     if (r.json?.policy) writeCaps(home, creds.api, { cue: true, policy: r.json.policy, cueCheckedAt: now });
                     cue = typeof r.json?.checkpoint?.text === 'string' ? r.json.checkpoint.text : null;
                     reset = r.json?.reset === true;
+                    resetAt = typeof r.json?.reset_at === 'number' && Number.isFinite(r.json.reset_at) ? r.json.reset_at : null;
                 } else {
                     err(`stop: HTTP ${r.status}`);
                 }
@@ -1363,8 +1421,12 @@ export async function runHook(argv, deps = {}) {
         }
         if (reset) {
             // The agent recorded memory on its own since the last checkpoint:
-            // that counts as the checkpoint, without a nudge.
-            resetCheckpointWindow(st, now);
+            // that counts as the checkpoint, without a nudge. When the engine
+            // reports the exact write timestamp (`reset_at`), anchor the next
+            // window to it (clamped within [previous anchor, now]).
+            const floor = st.lastCheckpointAt ?? st.createdAt ?? 0;
+            const anchor = resetAt !== null ? Math.min(now, Math.max(floor, Math.floor(resetAt))) : now;
+            resetCheckpointWindow(st, anchor);
         }
         return '';
     }
@@ -2132,8 +2194,7 @@ function kickTranscriptUpload({ env, home, now, harness, dialect, payload, sessi
     if (HEADLESS_CLI[dialect] && headlessRun(dialect, env, ancestors())) return false;
     const stopId = str(payload.generation_id) || str(payload.promptId) || str(payload.turn_id);
     if (!claimTranscriptUpload(home, { harness, key, size, stopId, now })) return false;
-    const roots = Array.isArray(payload.workspace_roots) ? payload.workspace_roots : [];
-    const cwd = str(payload.cwd) || str(payload.workspaceRoot) || str(roots[0]);
+    const cwd = payloadWorkspace(payload, env);
     const self = deps.self ?? fileURLToPath(import.meta.url);
     return spawnDetached(process.execPath, [
         self, 'transcript-upload', `--harness=${harness}`, `--session=${sessionId}`, `--transcript=${path}`,

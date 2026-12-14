@@ -1,5 +1,25 @@
 # Changelog — @valorbrain/connect
 
+## 0.16.1 — 2026-12-14
+
+- **Suporte multi-harness para foco de contexto e sessão.** `payloadWorkspace`
+  resolve o diretório do projeto em todos os clientes (`workspacePaths[0]` no
+  Antigravity, `workspace_roots[0]` no Cursor, `workspaceRoot` no Grok,
+  `working_dir`/`workingDir` e variáveis de diretório do cliente), além de
+  normalizar aliases em `resume.harnesses` (ex.: `agy` → `antigravity`).
+
+- **Preservação de avisos do engine nos fatos.** `focusPromptFacts` deixa de
+  abortar quando o bloco `Keyed facts:` traz linhas `⚠️ Related keys` /
+  `⚠️ Tension` ou referências já compactadas pelo servidor, protege qualquer
+  fato citado nos avisos contra compactação e mescla referências sem duplicar
+  o rodapé.
+
+- **Sinal `project` opt-in e `reset_at` do servidor no Stop.** Permite enviar
+  opcionalmente um slug validado de projeto (`profile.project` ou
+  `VALORBRAIN_PROJECT`) no evento `prompt` sem enviar caminhos locais
+  (`HOSTED_DATA_SCOPE = 1` inalterado), e ancora o timer local do Stop no
+  timestamp `reset_at` retornado pelo engine para todos os harnesses.
+
 ## 0.16.0 — 2026-12-14
 
 - **Contexto por projeto (experimental).** Um perfil local opcional permite

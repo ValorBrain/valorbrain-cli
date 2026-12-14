@@ -158,7 +158,10 @@ de assunto. Para voltar ao texto integral, remova o arquivo ou defina
 `VALORBRAIN_CONTEXT_FOCUS=off` no ambiente do harness.
 
 A abertura de sessão, os outros blocos de memória e o conteúdo armazenado
-no servidor permanecem intactos. O perfil e os contadores ficam na máquina.
+no servidor permanecem intactos. O perfil e os contadores ficam na máquina; o
+único dado opcional enviado ao servidor é um slug explícito em `"project"` (ou
+`VALORBRAIN_PROJECT`), validado sem caminhos locais, para priorizar fatos do
+projeto no motor antes do corte de 8.000 caracteres.
 No estado de cada sessão em `~/.valorbrain/state/hooks/`, `focusStats` acumula
 prompts com contexto, prompts compactados, referências e comprimentos antes
 e depois em unidades UTF-16. Esses totais expiram com a sessão e não medem
@@ -306,8 +309,8 @@ de cada harness passa a ser o do app que autorizou, salvo `--api` ou
 
 ## Harnesses
 
-`claude-code`, `kiro`, `opencode`, `codex`, `grok`, `gemini-cli`, `cursor`,
-`omp` e `hermes`.
+`antigravity`, `claude-code`, `kiro`, `opencode`, `codex`, `grok`, `gemini-cli`,
+`cursor`, `devin`, `omp` e `hermes`.
 
 Para cada um, o instalador escreve:
 
@@ -393,7 +396,8 @@ O checkpoint chega pelo mecanismo de continuação do próprio harness:
 
 | harness | mecanismo |
 |---|---|
-| Claude | `hookSpecificOutput.additionalContext` no `Stop` (aparece como "Stop hook feedback", não como erro; exige Claude Code ≥ 2.1.163) |
+| Claude, Devin | `hookSpecificOutput.additionalContext` no `Stop` (aparece como "Stop hook feedback", não como erro; Claude Code exige ≥ 2.1.163) |
+| Antigravity | `decision:continue` |
 | Codex, Kiro, Grok | `decision:block` |
 | Gemini | `deny` |
 | Cursor | `followup_message` |

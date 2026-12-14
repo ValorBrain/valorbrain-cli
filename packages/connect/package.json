@@ -1,7 +1,7 @@
 {
   "name": "@valorbrain/connect",
-  "version": "0.16.0",
-  "description": "Wire any CLI agent harness (Claude Code, Kiro, OpenCode, Codex, Grok, Gemini CLI, Cursor, OMP, Hermes) to hosted ValorBrain memory.",
+  "version": "0.16.1",
+  "description": "Wire any CLI agent harness (Antigravity, Claude Code, Kiro, OpenCode, Codex, Grok, Gemini CLI, Cursor, Devin, OMP, Hermes) to hosted ValorBrain memory.",
   "type": "module",
   "bin": {
     "valorbrain-connect": "./index.mjs"
@@ -37,7 +37,9 @@
     "grok",
     "cursor",
     "omp",
-    "hermes"
+    "hermes",
+    "antigravity",
+    "devin"
   ],
   "license": "MIT",
   "repository": {

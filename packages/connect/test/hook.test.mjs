@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
-    acquireLock, codexTurnSaved, focusPromptFacts, loadState, detectDialect, fallbackCue, localDecide, readCreds, removeCreds, renderCheckpoint, renderContext,
+    acquireLock, codexTurnSaved, focusPromptFacts, loadState, payloadWorkspace, validProjectSlug, detectDialect, fallbackCue, localDecide, readCreds, removeCreds, renderCheckpoint, renderContext,
     renderSilentStop, requestTimeoutMs, resolveCredentials, runHook, sessionKey, writeCreds, DEFAULT_POLICY,
 } from '../hook.mjs';
 
@@ -873,4 +873,170 @@ test('devin: speaks Claude-compatible JSON envelopes with harness=devin', async 
         hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: '<vault-context>devin</vault-context>' },
     });
     assert.equal(fake.calls[0].body.harness, 'devin');
+});
+
+// ── multi-harness workspace, engine warnings, project slug & reset_at ───────
+
+test('payloadWorkspace normalizes Antigravity, Cursor, Grok and env project dirs', () => {
+    assert.equal(payloadWorkspace({ workspacePaths: ['/ws/agy'] }), '/ws/agy');
+    assert.equal(payloadWorkspace({ workspace_roots: ['/ws/cur'] }), '/ws/cur');
+    assert.equal(payloadWorkspace({ workspaceRoot: '/ws/grok' }), '/ws/grok');
+    assert.equal(payloadWorkspace({ workingDir: '/ws/wd' }), '/ws/wd');
+    assert.equal(payloadWorkspace({ cwd: '/ws/cwd', workspacePaths: ['/ws/agy'] }), '/ws/cwd');
+    assert.equal(payloadWorkspace({}, { GEMINI_PROJECT_DIR: '/ws/gem' }), '/ws/gem');
+    assert.equal(payloadWorkspace({}, { CLAUDE_PROJECT_DIR: '/ws/cc' }), '/ws/cc');
+    assert.equal(payloadWorkspace({}, { DEVIN_PROJECT_DIR: '/ws/dev' }), '/ws/dev');
+});
+
+test('focusPromptFacts preserves engine ⚠️ warnings, protects referenced facts, and merges existing reference lines', () => {
+    const warning = '⚠️ Tension: #abc (2026-12-10) may conflict with active keyed fact ops.storage@2026-11-12 (human) — verify before acting.';
+    const extraForeign = '- misc.billing@2026-11-05: Unrelated invoice schedule for another client.';
+    const withWarning = [
+        '<funnel>', 'Keyed facts:',
+        '- atlas.site@2026-11-30: The new site is active.',
+        '- ops.storage@2026-11-12: The file server was upgraded on Friday after maintenance.',
+        extraForeign,
+        warning,
+        'Top docs:', '- #abc note.md (note)', '</funnel>',
+    ].join('\n');
+
+    const r = focusPromptFacts(withWarning, 'Atlas site', ['atlas']);
+    assert.equal(r.references, 1);
+    assert.ok(r.context.includes('- ops.storage@2026-11-12:'), 'warning-referenced fact must stay full');
+    assert.ok(!r.context.includes('Unrelated invoice schedule'), 'unwarned foreign fact still compacts');
+    assert.ok(r.context.includes('Other dated references (keyed_facts_as_of): misc.billing@2026-11-05'));
+    assert.ok(r.context.includes(warning), 'warning line must be preserved verbatim');
+    assert.ok(r.context.indexOf('Other dated references') < r.context.indexOf(warning));
+
+    // When engine already emitted a compacted reference line, merge cleanly without duplicating it.
+    const preCompacted = [
+        '<funnel>', 'Keyed facts:',
+        '- atlas.site@2026-11-30: The new site is active.',
+        extraForeign,
+        'Other dated references (keyed_facts_as_of): infra.host01.kernel@2026-11-20',
+        'Episodes:', '- x', '</funnel>',
+    ].join('\n');
+    const merged = focusPromptFacts(preCompacted, 'Atlas site', ['atlas']);
+    assert.equal(merged.references, 1);
+    assert.equal(merged.context.match(/Other dated references/g)?.length, 1);
+    assert.ok(merged.context.includes('Other dated references (keyed_facts_as_of): infra.host01.kernel@2026-11-20, misc.billing@2026-11-05'));
+});
+
+test('antigravity: PreInvocation with workspacePaths (no cwd) activates focus, resume harness aliases, and opt-in project slug', async () => {
+    const h = withCreds(home());
+    const projDir = join(h, 'courtbook');
+    mkdirSync(projDir, { recursive: true });
+    writeFileSync(join(h, '.valorbrain', 'context-focus.json'), JSON.stringify({
+        projects: [{
+            root: projDir,
+            project: 'CourtBook',
+            topics: ['atlas'],
+            resume: { topic: 'orion', session: 'rollout-9', harnesses: ['agy'] },
+        }],
+    }));
+    const fake = api({ '/api/v1/hooks/cue': () => ({ ok: true, context: focusFixture, policy: DEFAULT_POLICY }) });
+
+    // 1. PreInvocation sends workspacePaths WITHOUT cwd — focus + opt-in project slug both engage, path never leaks.
+    const r = await run(['prompt', '--harness=antigravity'], {
+        h, fake,
+        payload: {
+            hookEventName: 'PreInvocation',
+            conversationId: 'agy-conv-1',
+            rootConversationId: 'agy-conv-1',
+            invocationNum: 0,
+            workspacePaths: [projDir],
+            lastUserInput: 'Atlas site',
+        },
+    });
+    assert.equal(r.code, 0);
+    assert.equal(fake.calls[0].body.project, 'courtbook');
+    assert.equal(JSON.stringify(fake.calls).includes(projDir), false, 'local path must never leave the machine');
+    const injected = JSON.parse(r.out).injectSteps[0].systemMessage.systemMessage;
+    assert.ok(injected.includes('Other dated references (keyed_facts_as_of): ops.storage@2026-11-12'));
+
+    // 2. Resume hint recognizes harness alias ("agy" -> "antigravity") and emits unprefixed task_state call.
+    const r2 = await run(['prompt', '--harness=antigravity'], {
+        h, fake, now: T0 + MIN,
+        payload: {
+            hookEventName: 'PreInvocation',
+            conversationId: 'agy-conv-1',
+            rootConversationId: 'agy-conv-1',
+            invocationNum: 0,
+            workspacePaths: [projDir],
+            lastUserInput: 'Pode continuar Orion',
+        },
+    });
+    const resumed = JSON.parse(r2.out).injectSteps[0].systemMessage.systemMessage;
+    assert.match(resumed, /Local resume reference: task_state action="read" session="rollout-9"/);
+});
+
+test('opt-in project slug: validates strictly, supports VALORBRAIN_PROJECT and project-only profiles, sends nothing by default', async () => {
+    assert.equal(validProjectSlug('CourtBook_1'), 'courtbook_1');
+    for (const bad of ['/www/app', '../etc', 'a', 'bad slug', '']) assert.equal(validProjectSlug(bad), '');
+
+    const h = withCreds(home());
+    const projDir = join(h, 'only-slug');
+    mkdirSync(projDir, { recursive: true });
+    writeFileSync(join(h, '.valorbrain', 'context-focus.json'), JSON.stringify({
+        projects: [{ root: projDir, project: 'alpha-proj' }],
+    }));
+    const fake = api({ '/api/v1/hooks/cue': () => ({ ok: true, context: 'ctx', policy: DEFAULT_POLICY }) });
+
+    // Profile with only `project` (no topics) sends validated project slug.
+    await run(['prompt', '--harness=claude-code'], {
+        h, fake, payload: { hook_event_name: 'UserPromptSubmit', session_id: 'p1', cwd: projDir, prompt: 'status' },
+    });
+    assert.equal(fake.calls[0].body.project, 'alpha-proj');
+
+    // VALORBRAIN_PROJECT env overrides profile; invalid env value is ignored cleanly.
+    await run(['prompt', '--harness=claude-code'], {
+        h, fake, env: { VALORBRAIN_PROJECT: 'Beta-Proj' },
+        payload: { hook_event_name: 'UserPromptSubmit', session_id: 'p2', cwd: projDir, prompt: 'status' },
+    });
+    assert.equal(fake.calls[1].body.project, 'beta-proj');
+
+    // No profile and no env -> `project` key omitted entirely (byte-compatible with HOSTED_DATA_SCOPE=1).
+    await run(['prompt', '--harness=claude-code'], {
+        h, fake, env: { VALORBRAIN_PROJECT: '/invalid/path' },
+        payload: { hook_event_name: 'UserPromptSubmit', session_id: 'p3', cwd: h, prompt: 'status' },
+    });
+    assert.equal('project' in fake.calls[2].body, false);
+});
+
+test('server reset_at anchors the next checkpoint window for all harnesses (antigravity, claude-code)', async () => {
+    const h = withCreds(home());
+    const writeAt = T0 + 7 * MIN;
+    let firstStop = true;
+    const fake = api({
+        '/api/v1/hooks/cue': (body) => {
+            if (body.event !== 'stop') return { ok: true, context: '', policy: DEFAULT_POLICY };
+            if (firstStop) {
+                firstStop = false;
+                return { ok: true, checkpoint: null, reset: true, reset_at: writeAt, verdict: { fire: false, why: 'recent_writes' }, policy: DEFAULT_POLICY };
+            }
+            return { ok: true, checkpoint: { text: 'CUE', version: '2' }, verdict: { fire: true, why: 'due' }, policy: DEFAULT_POLICY };
+        },
+    });
+    const basePayload = {
+        conversationId: 'agy-reset-1',
+        rootConversationId: 'agy-reset-1',
+        hookEventName: 'Stop',
+        executionNum: 0,
+        terminationReason: 'NO_TOOL_CALL',
+        continuationActive: false,
+    };
+
+    // Turns 1 & 2 before threshold; Turn 3 at T0+12m hits server -> reset_at = T0+7m.
+    for (const m of [1, 2, 12]) {
+        assert.equal((await run(['stop', '--harness=antigravity'], { h, fake, payload: basePayload, now: T0 + m * MIN })).out, '{}');
+    }
+    const key = sessionKey('antigravity', basePayload);
+    assert.equal(loadState(h, key, T0 + 12 * MIN).lastCheckpointAt, writeAt);
+
+    // 3 fresh turns; at T0+18m (11m after writeAt, only 6m after T0+12m!) next checkpoint fires promptly!
+    assert.equal((await run(['stop', '--harness=antigravity'], { h, fake, payload: basePayload, now: T0 + 13 * MIN })).out, '{}');
+    assert.equal((await run(['stop', '--harness=antigravity'], { h, fake, payload: basePayload, now: T0 + 15 * MIN })).out, '{}');
+    const due = await run(['stop', '--harness=antigravity'], { h, fake, payload: basePayload, now: T0 + 18 * MIN });
+    assert.deepEqual(JSON.parse(due.out), { decision: 'continue', reason: 'CUE' });
+    assert.equal(fake.calls.at(-1).body.state.last_checkpoint_at, writeAt);
 });
