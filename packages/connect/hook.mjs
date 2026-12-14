@@ -39,7 +39,7 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import {
     appendFileSync, chmodSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync,
     readSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync,
@@ -887,7 +887,7 @@ const focusWords = text => str(text).normalize('NFD').replace(/[\u0300-\u036f]/g
 const alwaysFull = /\b(?:security|seguranca|credentials?|credencia(?:is|l)|secrets?|segredo|revoked|forbidden|never|must|restricao|bloqueio|obrigatorio|consentimento|consent|critical|privacy|privacidade|lgpd|governanca|acesso|permissao|permissoes|safety|risco|alerta|superseded|revogad[ao]|handoff|preferencia|preferences|checkpoint|proibid[ao]|nunca)\b/;
 const factLine = /^- ([\w.-]+)@(\d{4}-\d\d-\d\d): (.+)$/;
 
-export function focusPromptFacts(context, prompt, topics) {
+export function focusPromptFacts(context, prompt, topics, audit) {
     const unchanged = { context, references: 0 };
     if (!Array.isArray(topics) || !topics.length || !context.includes('<funnel>')) return unchanged;
     const aliases = new Set(topics.flatMap(focusWords).filter(w => w.length >= 4));
@@ -912,21 +912,24 @@ export function focusPromptFacts(context, prompt, topics) {
     // A folder alone is not evidence of the current topic. Require a local
     // family in the result. Small, mixed sets still need a second signal.
     const hits = facts.filter(f => f.local).length;
-    if (!hits || (!touches(prompt) && (words.size < 3 || (facts.length < 4 && hits < 2)))) return unchanged;
+    const eligible = hits && (touches(prompt) || (words.size >= 3 && (facts.length >= 4 || hits >= 2)));
     const full = [], refs = [];
-    for (const { local, line, key, date } of facts) {
+    for (const fact of facts) {
+        const { local, line, key } = fact;
         const tokens = focusWords(key);
         const unique = new Set(tokens.filter(t => words.has(t)));
         const direct = words.has(tokens[0]) || words.has(tokens[1]) || unique.size >= 2 ||
             (words.size <= 4 && unique.size > 0) || prompt.includes(key);
-        if (local || direct || touches(line) || alwaysFull.test(focusWords(line).join(' '))) full.push(line);
-        else refs.push(key + '@' + date);
+        if (audit?.protect(fact, direct) || !eligible || local || direct || touches(line) || alwaysFull.test(focusWords(line).join(' '))) full.push(line);
+        else refs.push(fact);
     }
     if (!refs.length) return unchanged;
-    const note = 'Other dated references (keyed_facts_as_of): ' + refs.join(', ');
+    const note = 'Other dated references (keyed_facts_as_of): ' + refs.map(f => f.key + '@' + f.date).join(', ');
     lines.splice(header + 1, facts.length, ...full, note);
     const compact = lines.join('\n');
-    return compact.length < context.length ? { context: compact, references: refs.length } : unchanged;
+    if (compact.length >= context.length) return unchanged;
+    audit?.shortened(refs);
+    return { context: compact, references: refs.length };
 }
 
 function focusProfile(home, cwd) {
@@ -941,11 +944,72 @@ function focusProfile(home, cwd) {
             let root;
             try { root = realpathSync(profile.root); } catch { continue; }
             if ((dir === root || dir.startsWith(root + sep)) && root.length > (best?.root.length || 0)) {
-                best = { root, topics: profile.topics };
+                best = { root, topics: profile.topics, resume: profile.resume };
             }
         }
         return best;
     } catch { return null; }
+}
+
+// Only the immediately preceding set of shortened facts can trigger a
+// follow-up signal. Scope opaque fingerprints to this account, project and
+// session. They cannot be used to retrieve content from another harness.
+function applyFocus(context, prompt, profile, state, key, creds, dialect, harness, sessionId) {
+    const stats = {};
+    for (const field of ['prompts', 'compacted', 'before', 'after', 'references', 'changed', 'revisited', 'resumeHints']) {
+        const n = state.focusStats?.[field];
+        stats[field] = Number.isSafeInteger(n) && n >= 0 ? n : 0;
+    }
+    const scope = JSON.stringify([creds.api, profile.root, key]);
+    const tag = value => createHmac('sha256', creds.token).update(scope).update(value).digest('hex').slice(0, 32);
+    const previous = sessionId ? state.focusRefs : null;
+    const changed = new Set(), revisited = new Set();
+    const next = {};
+    const words = focusWords(prompt);
+    const { resume } = profile;
+    const topicMatch = /^[a-z0-9]{4,48}$/.test(str(resume?.topic)) && words.includes(resume.topic);
+    // An explicitly named side project takes priority over the directory.
+    const aliases = profile.topics.flatMap(focusWords);
+    const outside = topicMatch && !aliases.includes(resume.topic);
+    const mixed = outside && aliases.some(alias => words.includes(alias));
+    const preview = focusPromptFacts(context, prompt, outside ? [] : profile.topics, {
+        protect(fact, direct) {
+            const id = tag('key:' + fact.key);
+            if (!previous?.[id]) return false;
+            if (previous[id] !== tag('line:' + fact.line)) changed.add(id);
+            else if (direct) revisited.add(id);
+            return changed.has(id);
+        },
+        shortened(facts) {
+            if (!sessionId) return;
+            for (const fact of facts.slice(0, 32)) next[tag('key:' + fact.key)] = tag('line:' + fact.line);
+        },
+    });
+    if (Object.keys(next).length) state.focusRefs = next;
+    else delete state.focusRefs;
+    stats.changed += changed.size;
+    stats.revisited += revisited.size;
+    stats.prompts++;
+    if (preview.references) stats.compacted++;
+    stats.before += context.length;
+    stats.references += preview.references;
+    let result = preview.context;
+    // An operator may explicitly point selected clients at a shared ledger.
+    // Never put the hint into the server request, fetch it here, or treat
+    // another agent's record as authorization to act.
+    if (sessionId && topicMatch && !mixed && Array.isArray(resume.harnesses) && resume.harnesses.includes(harness) &&
+        typeof resume.session === 'string' && /^[a-z0-9][a-z0-9_-]{1,63}$/.test(resume.session) &&
+        /^(?:(?:pode|vamos|please) )?(?:continuar?|continue|retom[ae]|retomar|resume|prosseguir|prossiga)\b/.test(words.join(' ')) &&
+        !words.some(w => ['nao', 'never', 'stop', 'cancelar'].includes(w)) &&
+        state.focusResume !== tag('resume:' + resume.session) && !context.includes(resume.session)) {
+        result += '\nLocal resume reference: ' + toolPrefixFor(dialect) + 'task_state action="read" session="' +
+            resume.session + '" (ledger_only=true if supported). Verify the task, scope and current state before using it.';
+        state.focusResume = tag('resume:' + resume.session);
+        stats.resumeHints++;
+    }
+    stats.after += result.length;
+    state.focusStats = stats;
+    return result;
 }
 
 function readPrompt(p) {
@@ -1118,12 +1182,15 @@ export async function runHook(argv, deps = {}) {
             state.awaiting = false; // a new user prompt ends any pending continuation
             if (dialect === 'antigravity') state.lastPrompt = readPrompt(payload);
         } else {
+            delete state.focusResume;
+            delete state.focusRefs;
             gcState(home, now);
         }
         const injectable = dialect !== 'grok' && !(dialect === 'cursor' && event === 'prompt');
         const duplicate = event === 'session_start' && typeof state.contextAt === 'number' && now - state.contextAt < 20_000;
         const prompt = event === 'prompt' ? readPrompt(payload) : '';
         if (!injectable || duplicate || (event === 'prompt' && (!prompt.trim() || !promptSharing(home, harness, env)))) {
+            if (event === 'prompt') delete state.focusRefs;
             saveState(home, key, state, now);
             await heal;
             return emit(renderContext(dialect, event, '', payload));
@@ -1169,19 +1236,11 @@ export async function runHook(argv, deps = {}) {
         }
         if (failure) err(failure);
         if (event === 'session_start' && context) state.contextAt = now;
-        if (event === 'prompt' && context && !failure && env.VALORBRAIN_CONTEXT_FOCUS !== 'off') {
-            const profile = focusProfile(home, payload.cwd);
+        if (event === 'prompt') {
+            const profile = context && !failure && env.VALORBRAIN_CONTEXT_FOCUS !== 'off' && focusProfile(home, payload.cwd);
             if (profile) {
-                const focused = focusPromptFacts(context, prompt.slice(0, 8_000), profile.topics);
-                const stats = state.focusStats && typeof state.focusStats === 'object' ? state.focusStats : { prompts: 0, compacted: 0, before: 0, after: 0, references: 0 };
-                stats.prompts++;
-                if (focused.references) stats.compacted++;
-                stats.before += context.length;
-                stats.after += focused.context.length;
-                stats.references += focused.references;
-                state.focusStats = stats;
-                context = focused.context;
-            }
+                context = applyFocus(context, prompt.slice(0, 8_000), profile, state, key, creds, dialect, harness, sessionId);
+            } else delete state.focusRefs;
         }
         saveState(home, key, state, now);
         await heal;

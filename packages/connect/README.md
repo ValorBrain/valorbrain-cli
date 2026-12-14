@@ -164,6 +164,43 @@ prompts com contexto, prompts compactados, referências e comprimentos antes
 e depois em unidades UTF-16. Esses totais expiram com a sessão e não medem
 tokens, custos nem a qualidade das respostas.
 
+### Retomar uma tarefa em outro cliente
+
+Se quiser sugerir uma tarefa compartilhada, inclua `resume` no projeto.
+
+```json
+{
+  "root": "/work/atlas",
+  "topics": ["atlas"],
+  "resume": {
+    "topic": "orion",
+    "session": "rollout-7",
+    "harnesses": ["codex", "claude-code"]
+  }
+}
+```
+
+Em “Pode continuar Orion”, os clientes selecionados recebem uma referência
+local a `task_state` com o nome da sessão. Escolha um identificador que possa
+ser mostrado aos modelos e contas desses clientes. A referência aparece uma
+vez por sessão identificada, quando há contexto. O hook não busca, copia ou
+executa a tarefa. Confira o objetivo e o escopo do registro na conta em uso.
+O servidor precisa oferecer `ledger_only` para a leitura sem metas. Em versões
+anteriores, use `action="read"` com `session`.
+
+Ao citar o assunto alternativo, o cliente preserva os fatos por extenso.
+Se um fato reduzido reaparecer com texto ou data diferente no próximo contexto
+elegível, o novo valor também fica por extenso. Para comparar, o cliente mantém
+no estado local até 32 pares de assinaturas HMAC truncadas por sessão, vinculadas
+à credencial, ao diretório e à sessão. O texto e as chaves dos fatos não fazem
+parte desses pares. A comparação recomeça na abertura de sessão.
+
+Os contadores adicionais são `changed` (referências alteradas), `revisited`
+(referências idênticas com correspondência direta no pedido seguinte) e
+`resumeHints` (sugestões de retomada). Uma nova menção é um sinal para revisão.
+Ela não prova erro e não gera ticket automático. O total depois da seleção
+inclui a sugestão de retomada e pode superar o original.
+
 ## O que sai da sua máquina
 
 Página completa, por harness: <https://docs.valorbrain.com.br/docs/concepts/what-leaves-your-machine>.

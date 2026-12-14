@@ -4,7 +4,9 @@
 
 - **Contexto por projeto (experimental).** Um perfil local opcional permite
   reduzir fatos de outras áreas a referências com chave e data nos prompts.
-  O estado da sessão registra o volume antes e depois.
+  O estado da sessão registra o volume antes e depois. Fatos resumidos que
+  reaparecem com mudanças no pedido seguinte voltam por extenso. O perfil
+  pode sugerir um registro compartilhado para retomar uma tarefa específica.
 
 - **Codex.** O hook de encerramento reconhece gravações confirmadas no
   próprio turno, inclusive as chamadas MCP feitas por ferramentas compostas.
