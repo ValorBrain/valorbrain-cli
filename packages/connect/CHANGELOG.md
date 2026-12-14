@@ -1,5 +1,12 @@
 # Changelog — @valorbrain/connect
 
+## Ainda não publicado
+
+- **Codex.** O hook de encerramento reconhece gravações confirmadas no
+  próprio turno, inclusive as chamadas MCP feitas por ferramentas compostas.
+  Evita pedir o mesmo checkpoint de novo e preserva o limite de lembretes
+  da sessão.
+
 ## 0.15.3 — 2026-12-11
 
 - **Sem transcript num palpite, hooks próprios por evento, Devin lido pela linha

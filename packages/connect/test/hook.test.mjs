@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
-    acquireLock, detectDialect, fallbackCue, localDecide, readCreds, removeCreds, renderCheckpoint, renderContext,
+    acquireLock, codexTurnSaved, detectDialect, fallbackCue, localDecide, readCreds, removeCreds, renderCheckpoint, renderContext,
     renderSilentStop, requestTimeoutMs, resolveCredentials, runHook, sessionKey, writeCreds, DEFAULT_POLICY,
 } from '../hook.mjs';
 
@@ -213,6 +213,118 @@ function stopApi(over = {}) {
             : { ok: true, context: '', policy: DEFAULT_POLICY }),
     });
 }
+
+function codexRollout(h) {
+    const dir = join(h, '.codex', 'sessions');
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, 'rollout.jsonl');
+    const payload = { hook_event_name: 'Stop', session_id: 'thread-1', turn_id: 'turn-3', transcript_path: path };
+    const write = (...items) => writeFileSync(path, items.map(item => JSON.stringify({
+        type: 'event_msg',
+        payload: { type: 'item_completed', thread_id: payload.session_id, turn_id: payload.turn_id, item },
+    })).join('\n') + '\n');
+    return { payload, write };
+}
+
+const mcp = (tool, args, data) => ({
+    type: 'McpToolCall', server: 'valorbrain', tool, status: 'completed',
+    arguments: args, result: { structuredContent: data },
+});
+const progress = {
+    ...mcp('task_state', { action: 'progress' }),
+    result: { content: [{ type: 'text', text: '✓ Progress recorded: done' }] },
+};
+const used = mcp('memory_used', {}, { receipt: { recording: 'persisted' } });
+
+test('Codex: recorded progress followed by a receipt avoids a due Stop without spending a reminder', async () => {
+    const h = withCreds(home());
+    const fake = stopApi();
+    const { payload, write } = codexRollout(h);
+    write(progress, used, { type: 'Reasoning' }, { type: 'AgentMessage' });
+    const stop = (id, minute) => run(['stop', '--harness=codex'], {
+        h, fake, payload: { ...payload, turn_id: 'turn-' + id }, now: T0 + minute * MIN,
+    });
+    for (const [id, minute] of [[1, 0], [2, 3], [3, 11]]) assert.equal((await stop(id, minute)).out, '');
+    assert.equal(fake.calls.length, 0);
+    // A new turn is counted immediately (no lingering continuation flag).
+    for (const [id, minute] of [[4, 12], [5, 20]]) assert.equal((await stop(id, minute)).out, '');
+    assert.deepEqual(JSON.parse((await stop(6, 22)).out), { decision: 'block', reason: 'CUE' });
+    const { state } = fake.calls.at(-1).body;
+    assert.equal(state.turns, 3);
+    assert.equal(state.checkpoints, 0);
+    assert.equal(state.last_checkpoint_at, T0 + 11 * MIN);
+});
+
+test('Codex: an early save resets the window before a follow-up can trigger a reminder', async () => {
+    const h = withCreds(home());
+    const fake = stopApi();
+    const { payload, write } = codexRollout(h);
+    const stop = (id, minute) => run(['stop', '--harness=codex'], {
+        h, fake, payload: { ...payload, turn_id: id }, now: T0 + minute * MIN,
+    });
+    await stop('first', 0);
+    write(progress, used);
+    await stop(payload.turn_id, 7);
+    write(used);
+    assert.equal((await stop('follow-up', 12)).out, '');
+    assert.equal(fake.calls.length, 0);
+    await stop('next', 14);
+    assert.equal(JSON.parse((await stop('due', 18)).out).decision, 'block');
+    assert.equal(fake.calls[0].body.state.last_checkpoint_at, T0 + 7 * MIN);
+});
+
+test('Codex: only a confirmed durable write counts, not usage or a write attempt', () => {
+    const h = home();
+    const { payload, write } = codexRollout(h);
+    for (const item of [
+        progress, mcp('memory_store', {}, { docid: '#abc' }),
+        mcp('upsert_keyed_fact', {}, { fact: { id: 1 } }),
+        mcp('record_lesson', {}, { lesson: { id: 'a' } }),
+        mcp('team_handoff', { action: 'create' }, { handoff_id: 'id' }),
+        { ...progress, arguments: { action: 'ledger_checkpoint' },
+            result: { content: [{ type: 'text', text: '✓ Checkpoint 2 recorded.' }] } },
+    ]) {
+        write(item);
+        assert.equal(codexTurnSaved(payload, h), true, item.tool);
+    }
+    for (const item of [
+        used, { ...progress, server: 'other' }, { ...progress, status: 'failed' },
+        { ...progress, result: { ...progress.result, isError: true } },
+        { ...progress, arguments: { action: 'read' } },
+        mcp('memory_store', {}, { error: 'timeout' }),
+        mcp('upsert_keyed_fact', {}, { applied: false, fact: {} }),
+        mcp('upsert_keyed_fact', { action: 'check' }, { fact: {} }),
+        { type: 'AgentMessage', text: JSON.stringify(progress) },
+    ]) {
+        write(item);
+        assert.equal(codexTurnSaved(payload, h), false, item.tool);
+    }
+    write(progress, { type: 'CommandExecution' }, used);
+    assert.equal(codexTurnSaved(payload, h), false);
+    write(progress, { ...used, status: 'failed' });
+    assert.equal(codexTurnSaved(payload, h), false);
+});
+
+test('Codex: missing evidence, wrong turn, other sessions and incomplete tails keep normal behavior', () => {
+    const h = home();
+    const { payload, write } = codexRollout(h);
+    assert.equal(codexTurnSaved(payload, h), false);
+    write(progress);
+    for (const override of [{ turn_id: '' }, { turn_id: 'other' }, { session_id: 'other' }]) {
+        assert.equal(codexTurnSaved({ ...payload, ...override }, h), false);
+    }
+    const outside = join(h, 'outside.jsonl');
+    const event = readFileSync(payload.transcript_path, 'utf8');
+    writeFileSync(outside, event);
+    assert.equal(codexTurnSaved({ ...payload, transcript_path: outside }, h), false);
+    writeFileSync(payload.transcript_path, event + '{"type":');
+    assert.equal(codexTurnSaved(payload, h), false);
+    const huge = JSON.stringify({ type: 'response_item', text: 'a'.repeat(300_000) }) + '\n';
+    writeFileSync(payload.transcript_path, event + huge);
+    assert.equal(codexTurnSaved(payload, h), false);
+    writeFileSync(payload.transcript_path, huge + event);
+    assert.equal(codexTurnSaved(payload, h), true);
+});
 
 test('kiro: checkpoint after enough work, and its continuation is not checkpointed', async () => {
     const h = withCreds(home());
