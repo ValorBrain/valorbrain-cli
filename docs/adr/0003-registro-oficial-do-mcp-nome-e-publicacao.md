@@ -23,8 +23,12 @@ login decide o namespace: `io.github.<org>/*` pelo GitHub, ou o domínio inverti
   github-oidc`. Não usa segredo, token nem pessoa. O `login github` interativo não
   publica em namespace de organização (modelcontextprotocol/registry#1468).
 - O `server.json` descreve só o que existe: o servidor hospedado em
-  `https://mcpbrain.valor.digital/mcp` (streamable HTTP), com `Authorization: Bearer
-  vbm_…` opcional, porque os clientes que entram por OAuth não mandam o cabeçalho.
+  `https://mcpbrain.valor.digital/mcp` (streamable HTTP), só com a URL. Até a 0.3.1 ele
+  descrevia também o cabeçalho `Authorization: Bearer vbm_…` como opcional. O VS Code
+  instala `remotes[0]` e pergunta cada cabeçalho descrito, então a pessoa parava em
+  "cole o token" e o login por OAuth nunca começava (lido em `mcpManagementService.ts`
+  do microsoft/vscode em 23/12/2026). Quem usa token acha o passo no README e na
+  documentação.
 - `package.json` passa a ter `mcpName` com o mesmo nome. O registro só aceita um
   pacote npm cujo `package.json` publicado traga esse campo, então a entrada
   `packages` (a ponte stdio `npx -y @valorbrain/cli mcp`) entra no `server.json` na

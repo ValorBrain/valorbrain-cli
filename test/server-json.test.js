@@ -27,9 +27,10 @@ test("server.json: the remote is the hosted MCP server the CLI uses", () => {
   const remote = server.remotes[0];
   assert.equal(remote.type, "streamable-http");
   assert.equal(remote.url, DEFAULT_MCP_URL);
-  const auth = remote.headers.find((h) => h.name === "Authorization");
-  assert.ok(auth, "Authorization header is described");
-  assert.equal(auth.isSecret, true);
+  // VS Code installs `remotes[0]` as listed and asks the person for every
+  // header it describes, so a described Authorization header stops at "paste
+  // your token" and the OAuth sign-in never starts.
+  assert.equal(remote.headers, undefined);
 });
 
 test("server.json: an npm package entry names this package at this version", () => {

@@ -1,8 +1,16 @@
-# @valorbrain/cli
+# ValorBrain
 
-Agent-native memory for AI agents and the humans who work with them. Zero
-dependencies, Node >= 18.
+Shared memory for teams that work with AI agents. What someone decides in one
+session reaches the next person or agent, with who said it, when, and the
+source.
 
+It is a hosted MCP server, so there is nothing to install: add the URL, and your
+editor opens a sign-in page with Google or e-mail. The same memory is there in
+Claude Code, Codex, Cursor, VS Code, Gemini CLI, Kiro and any client that speaks
+MCP. The free plan is one person with all of their agents, and needs no card.
+
+[![Install in VS Code](https://img.shields.io/badge/VS_Code-Install-0098FF?logo=githubcopilot&logoColor=white)](https://vscode.dev/redirect/mcp/install?name=valorbrain&config=%7B%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fmcpbrain.valor.digital%2Fmcp%22%7D)
+[![Add to Cursor](https://img.shields.io/badge/Cursor-Add-000000?logo=cursor&logoColor=white)](https://cursor.com/install-mcp?name=valorbrain&config=eyJ1cmwiOiJodHRwczovL21jcGJyYWluLnZhbG9yLmRpZ2l0YWwvbWNwIn0%3D)
 [![Add to Kiro](https://kiro.dev/images/add-to-kiro.svg)](https://kiro.dev/launch/mcp/add?name=valorbrain&config=%7B%22url%22%3A%22https%3A%2F%2Fmcpbrain.valor.digital%2Fmcp%22%2C%22disabled%22%3Afalse%2C%22autoApprove%22%3A%5B%5D%7D)
 [![Emerging in Awesome AI Agents](https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da)](https://github.com/NipunaRanasinghe/awesome-ai-agents/blob/main/EMERGING.md)
 
@@ -10,7 +18,48 @@ dependencies, Node >= 18.
 [Terms of service](https://valorbrain.com.br/en/legal/terms) ·
 Support: [valorbrain@valor.digital](mailto:valorbrain@valor.digital)
 
-## Quickstart
+## What it answers
+
+You ask in your editor: "How much is the Pro plan, who decided it and what did
+we turn down?" This is a real answer from Claude Code, over a test workspace
+with a made-up company:
+
+> **The Pro plan goes from US$ 49 to US$ 59 per month on 1 January 2027.**
+> Today is 23 December 2026, so it's still US$ 49. Current customers keep US$ 49
+> until their renewal.
+>
+> - **Who decided:** Ana Souza (product), on 10 December 2026.
+> - **Why:** storage per account doubled since June, and the plan stopped
+>   covering it.
+> - **Turned down:** a cap on storage, because 3 of the 5 largest customers
+>   would hit it in the first month.
+
+The session that answered never saw that decision being made.
+
+## Connect
+
+The server is `https://mcpbrain.valor.digital/mcp` (Streamable HTTP, OAuth).
+
+| Client | How |
+|---|---|
+| VS Code with GitHub Copilot | The button above, or `code --add-mcp '{"name":"valorbrain","type":"http","url":"https://mcpbrain.valor.digital/mcp"}'` |
+| Cursor | The button above |
+| Claude Code | `claude mcp add --transport http --scope user valorbrain https://mcpbrain.valor.digital/mcp`, then `/mcp` to sign in |
+| Claude on the web, desktop and mobile | [Connectors](https://claude.ai/customize/connectors) > **Add** > **Add custom connector**, with the URL |
+| Codex | `codex mcp add valorbrain --url https://mcpbrain.valor.digital/mcp`, and the sign-in opens. `codex mcp login valorbrain` signs in again later |
+| Gemini CLI | `gemini extensions install https://github.com/ValorBrain/valorbrain-plugin` |
+| Kiro | The button above |
+
+Then ask "Which ValorBrain account am I connected to?" and record the first
+thing: "We decided to keep the price until March, because two customers renew in
+February. Record it."
+
+The rest of this page is the command line: an account without a browser, memory
+from the shell, and the bridge for clients that only speak stdio.
+
+## `@valorbrain/cli`
+
+Zero dependencies, Node >= 18.
 
 ```bash
 npx @valorbrain/cli init --agent --agent-caller claude-code
