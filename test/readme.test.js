@@ -34,6 +34,31 @@ test("README: the JSON shown for Kiro is the config the button installs", () => 
   assert.deepEqual(JSON.parse(block[1]).mcpServers.valorbrain, config);
 });
 
+test("README: the VS Code and Cursor buttons install the hosted MCP server, with no credential", () => {
+  const links = (re) => [...readme.matchAll(re)].map((m) => new URL(m[0]));
+  const vscode = links(/https:\/\/(?:insiders\.)?vscode\.dev\/redirect\/mcp\/install\?[^)\s"]+/g);
+  const cursor = links(/https:\/\/cursor\.com\/(?:[a-z-]+\/)?install-mcp\?[^)\s"]+/g);
+  assert.ok(vscode.length >= 1, "no vscode.dev/redirect/mcp/install link");
+  assert.ok(cursor.length >= 1, "no cursor.com/install-mcp link");
+  for (const link of [...vscode, ...cursor]) {
+    // vscode.dev passes extra parameters on to VS Code, `inputs` included.
+    assert.deepEqual([...link.searchParams.keys()].sort(), ["config", "name"]);
+    assert.equal(link.searchParams.get("name"), "valorbrain");
+    assert.doesNotMatch(link.href, /vbm_|vb_agent_/);
+  }
+  for (const link of vscode) assert.deepEqual(JSON.parse(link.searchParams.get("config")), { type: "http", url: DEFAULT_MCP_URL });
+  for (const link of cursor) assert.deepEqual(JSON.parse(atob(link.searchParams.get("config"))), { url: DEFAULT_MCP_URL });
+});
+
+test("README: the commands under Connect name the hosted MCP server", () => {
+  const code = readme.match(/code --add-mcp '([^']+)'/);
+  assert.ok(code, "no code --add-mcp command");
+  assert.deepEqual(JSON.parse(code[1]), { name: "valorbrain", type: "http", url: DEFAULT_MCP_URL });
+  for (const cmd of ["claude mcp add --transport http --scope user valorbrain", "codex mcp add valorbrain --url"]) {
+    assert.ok(readme.includes(`${cmd} ${DEFAULT_MCP_URL}\``), `${cmd} does not name ${DEFAULT_MCP_URL}`);
+  }
+});
+
 test("README: links the privacy policy, the terms and a support contact", () => {
   assert.match(readme, /https:\/\/valorbrain\.com\.br\/en\/legal\/privacy/);
   assert.match(readme, /https:\/\/valorbrain\.com\.br\/en\/legal\/terms/);

@@ -2,19 +2,28 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.ValorBrain/valorbrain",
   "title": "ValorBrain",
-  "description": "Shared memory for AI agents and teams: store, search and correct dated facts and decisions.",
+  "description": "Shared memory for teams that work with AI agents: decisions, dated facts and handoffs.",
   "repository": {
     "url": "https://github.com/ValorBrain/valorbrain-cli",
     "source": "github"
   },
-  "websiteUrl": "https://docs.valorbrain.com.br",
-  "version": "0.3.1",
+  "websiteUrl": "https://valorbrain.si",
+  "icons": [
+    {
+      "src": "https://valorbrain.si/icon.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": [
+        "any"
+      ]
+    }
+  ],
+  "version": "0.3.2",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@valorbrain/cli",
-      "version": "0.3.1",
+      "version": "0.3.2",
       "transport": {
         "type": "stdio"
       },
@@ -37,23 +46,7 @@
   "remotes": [
     {
       "type": "streamable-http",
-      "url": "https://mcpbrain.valor.digital/mcp",
-      "headers": [
-        {
-          "name": "Authorization",
-          "description": "Bearer MCP token (vbm_...). Get one with `npx -y @valorbrain/cli@latest init --agent`, or create it in the app. Clients that sign in with OAuth do not send this header.",
-          "value": "Bearer {mcp_token}",
-          "isRequired": false,
-          "isSecret": true,
-          "variables": {
-            "mcp_token": {
-              "description": "ValorBrain MCP token, starts with vbm_",
-              "isRequired": true,
-              "isSecret": true
-            }
-          }
-        }
-      ]
+      "url": "https://mcpbrain.valor.digital/mcp"
     }
   ]
 }
