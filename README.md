@@ -14,6 +14,8 @@ MCP. The free plan is one person with all of their agents, and needs no card.
 [![Add to Kiro](https://kiro.dev/images/add-to-kiro.svg)](https://kiro.dev/launch/mcp/add?name=valorbrain&config=%7B%22url%22%3A%22https%3A%2F%2Fmcpbrain.valor.digital%2Fmcp%22%2C%22disabled%22%3Afalse%2C%22autoApprove%22%3A%5B%5D%7D)
 [![Emerging in Awesome AI Agents](https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da)](https://github.com/NipunaRanasinghe/awesome-ai-agents/blob/main/EMERGING.md)
 
+[Website](https://valorbrain.si/) ·
+[Pricing](https://valorbrain.si/pricing/) ·
 [Privacy policy](https://valorbrain.com.br/en/legal/privacy) ·
 [Terms of service](https://valorbrain.com.br/en/legal/terms) ·
 Support: [valorbrain@valor.digital](mailto:valorbrain@valor.digital)
