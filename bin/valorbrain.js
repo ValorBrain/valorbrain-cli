@@ -13,6 +13,7 @@
  */
 import { cmdInit } from "../lib/cmd-init.js";
 import { cmdAdd, cmdSearch, cmdList, cmdForget } from "../lib/cmd-memory.js";
+import { cmdImport } from "../lib/cmd-import.js";
 import { cmdStatus, cmdIdentify } from "../lib/cmd-status.js";
 import { cmdSchema, cmdDiscover } from "../lib/cmd-surface.js";
 import { runMcpProxy } from "../lib/mcp-proxy.js";
@@ -40,6 +41,9 @@ Commands:
        [--collection --title --path]
        [--type decision|observation|problem|milestone|handoff|lesson|note]
        [--sensitivity public|internal|private|company_confidential]
+  import <folder|file> [--dry-run]           Store a folder of markdown: one memory per file, one per decision of a log
+       [--collection <c>] [--exclude <path>] Run it again to send what changed
+       [--prune]                             Forget what is no longer in the folder
   search <query>                             Search memories [--collection --limit <1-100>]
        [--mode auto|keyword|semantic|hybrid]
   forget <docid> [--dry-run]                 Forget a memory (it stops appearing in search)
@@ -118,6 +122,7 @@ async function main(argv) {
       case "init":     return await cmdInit(parsed, ctx);
       case "identify": return await cmdIdentify(parsed, ctx);
       case "add":      return await cmdAdd(parsed, ctx);
+      case "import":   return await cmdImport(parsed, ctx);
       case "search":   return await cmdSearch(parsed, ctx);
       case "forget":   return await cmdForget(parsed, ctx);
       case "list":     return await cmdList(parsed, ctx);

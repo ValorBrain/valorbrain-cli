@@ -108,6 +108,7 @@ pass `--force` to replace it, and a backup is written first.
 | `add <text>` / `--file <path>` | Stores a memory (`--collection`, `--title`, `--type decision\|observation\|problem\|milestone\|handoff\|lesson\|note`, `--sensitivity public\|internal\|private\|company_confidential`) |
 | `add --key <name> <text>` | Stores it under a stable path (`cli/key/<slug>`): adding the same key again revises the memory (`action: updated`, `revision_count` + 1) |
 | `add --supersedes <docid\|path> <text>` | Marks an older memory as superseded by this one (repeatable) |
+| `import <folder\|file>` | Stores a folder of markdown (`--collection`, `--exclude <path>`, `--prune`, `--dry-run`). See [Bring what you already have](#bring-what-you-already-have) |
 | `search <query>` | Search (`--collection`, `--limit 1-100`, `--mode auto\|keyword\|semantic\|hybrid`) |
 | `forget <docid>` | Forgets a memory (soft delete; it stops appearing in search) |
 | `list` | Lists collections |
@@ -135,6 +136,38 @@ signup origin when `init` gets no `--ref`). Still accepted with a
 warning on stderr: `VALORBRAIN_TOKEN` (a `vbm_` value is the MCP token,
 anything else the REST key), `VALORBRAIN_API_TOKEN`, `VALORBRAIN_URL`. A `vbm_`
 token is never sent to the REST API.
+
+## Bring what you already have
+
+A company brain in a repository, a folder of docs, ADRs, a `DECISIONS.md`:
+
+```bash
+npx @valorbrain/cli import ./company-brain --dry-run   # lists what would be sent, and sends nothing
+npx @valorbrain/cli import ./company-brain
+```
+
+- **One memory for each** `.md`, `.mdx` and `.txt` **file**, with its path. A decision log (`DECISIONS.md`,
+  `decisions/log.md`) becomes one memory for each entry, with its date, whether the entries are headings, bullets or
+  the rows of a table. What the text marks as superseded or struck out is stored as history, and not as a decision.
+- **What stays out:** what git ignores, dot folders, `node_modules`, and what you name with `--exclude`.
+- **Run it again** and only what changed is revised. `--prune` forgets what an earlier import stored and is no longer
+  in the folder. What people and agents recorded is never touched.
+
+To follow a repository, run it on every push, with a REST key in the repository's secrets:
+
+```yaml
+on:
+  push:
+    branches: [main]
+jobs:
+  memory:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: npx -y @valorbrain/cli import . --prune
+        env:
+          VALORBRAIN_API_KEY: ${{ secrets.VALORBRAIN_API_KEY }}
+```
 
 ## Notes for agents
 
