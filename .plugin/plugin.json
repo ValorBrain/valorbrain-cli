@@ -1,0 +1,15 @@
+{
+  "name": "valorbrain",
+  "displayName": "ValorBrain",
+  "version": "1.1.0",
+  "description": "One place for the rules and decisions that all your Bots and agents follow. Each one has its date and who said it, and an agent that tries to change what you decided has to ask you first. A hosted MCP server that you sign in to, and a skill that sends every Bot there before a task. Free for one person and one project, with no card.",
+  "author": {
+    "name": "Valor Digital",
+    "url": "https://valor.digital"
+  },
+  "homepage": "https://valorbrain.si/?utm_source=grok-bot-directory&utm_medium=directory&utm_campaign=grok-bot",
+  "repository": "https://github.com/ValorBrain/valorbrain-cli",
+  "license": "MIT",
+  "logo": "https://valorbrain.si/icon-512.png",
+  "keywords": ["memory", "shared-memory", "team-memory", "rules", "decisions", "approvals", "handoff", "grok-bot", "agents", "mcp"]
+}

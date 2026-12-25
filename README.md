@@ -201,11 +201,38 @@ registration and PKCE, no token to copy). Kiro Web and Kiro Mobile don't run
 OAuth for servers you add yourself: there, add an `Authorization: Bearer vbm_…`
 header to the same entry, or use the stdio proxy above.
 
+### Grok Bot
+
+Each Grok Bot keeps its own memory, and
+[no type of memory is read by every Bot](https://forum.cursor.com/t/180819/8).
+To give all of them one list of rules, open
+[ValorBrain in the Grok Bot Directory](https://grok-bot.directory/apps/valorbrain)
+and press **Add to Grok Bot**. The app fills in a message for one of your Bots,
+which adds this server for the whole account and asks you to sign in.
+
+Then add the [`valorbrain-team-rules`](./skills/valorbrain-team-rules/SKILL.md)
+skill, which tells a Bot to read the rules before each task: ask the same Bot to
+"add the skill from
+https://raw.githubusercontent.com/ValorBrain/valorbrain-cli/main/skills/valorbrain-team-rules/SKILL.md".
+Private skills belong to the account, and one may need to be turned on for each
+Bot under **Private skills**.
+
+A skill is easy to skip, so also ask each Bot to add this to its instructions:
+
+```text
+Before any task, call memory_prepare in ValorBrain with the task, and follow the
+rules it returns. They win over what you remember.
+```
+
+We have checked the sign-in and have not used ValorBrain inside the Grok Bot app
+yet. [What each Bot reads, and when](https://valorbrain.si/blog/grok-bot-memory/).
+
 ### `.mcp.json`
 
 The [`.mcp.json`](./.mcp.json) at the root of this repo is the same hosted
 server in the project format Claude Code reads (`"type": "http"` is Streamable
-HTTP). It carries no token: the client signs in with OAuth on first use. Copy
+HTTP), with the 15 tools of daily work (`?profile=team`) instead of all of them.
+It carries no token: the client signs in with OAuth on first use. Copy
 it into your own project to share the server with everyone who opens it.
 
 ```json
@@ -213,7 +240,7 @@ it into your own project to share the server with everyone who opens it.
   "mcpServers": {
     "valorbrain": {
       "type": "http",
-      "url": "https://mcpbrain.valor.digital/mcp"
+      "url": "https://mcpbrain.valor.digital/mcp?profile=team"
     }
   }
 }
