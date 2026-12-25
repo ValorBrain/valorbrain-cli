@@ -1902,9 +1902,19 @@ async function main() {
     return 0;
   }
 
-  // --relogin asks for the person: the token an agent created with the workspace
-  // (`init --agent`) has none, so it is no answer to it.
-  const resolved = resolveInstallToken({ flag: args.token, env: process.env, home, install: !args.status && !args.remove && !args.relogin });
+  // --relogin asks for the person, so no token at hand answers it: not the one an
+  // agent created with the workspace (`init --agent`), not one in the environment.
+  if (args.relogin && args.token) {
+    console.error(`${C.red}✗${C.off} --relogin signs you in with your browser and --token uses a token you already have: pass one of them.`);
+    return 2;
+  }
+  const signIn = args.relogin && !args.status && !args.remove;
+  if (signIn) {
+    for (const name of ["VALORBRAIN_MCP_TOKEN", "VALORBRAIN_TOKEN"]) {
+      if (isMcpToken(process.env[name])) console.error(`${C.yellow}!${C.off} ${name} is set in this terminal: --relogin does not use it, and an agent that reads it keeps that token until you unset it.`);
+    }
+  }
+  const resolved = resolveInstallToken({ flag: args.token, env: signIn ? {} : process.env, home, install: !args.status && !args.remove && !signIn });
   if (resolved.error) {
     console.error(`${C.red}✗${C.off} ${resolved.error}`);
     return 2;
