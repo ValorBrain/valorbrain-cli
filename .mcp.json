@@ -2,7 +2,7 @@
   "mcpServers": {
     "valorbrain": {
       "type": "http",
-      "url": "https://mcpbrain.valor.digital/mcp"
+      "url": "https://mcpbrain.valor.digital/mcp?profile=team"
     }
   }
 }

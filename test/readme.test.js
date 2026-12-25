@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { DEFAULT_MCP_URL } from "../lib/config.js";
 
 // MCP directories (Kiro's registry among them) read the README to decide
@@ -104,8 +104,25 @@ test(".mcp.json: the hosted server over Streamable HTTP, with no credential", ()
   assert.doesNotMatch(raw, /vbm_|vb_agent_|Bearer|Authorization/i);
   const config = JSON.parse(raw);
   assert.deepEqual(Object.keys(config.mcpServers), ["valorbrain"]);
-  assert.deepEqual(config.mcpServers.valorbrain, { type: "http", url: DEFAULT_MCP_URL });
+  assert.deepEqual(config.mcpServers.valorbrain, { type: "http", url: `${DEFAULT_MCP_URL}?profile=team` });
   const block = readme.match(/### `\.mcp\.json`[\s\S]*?```json\n([\s\S]*?)```/);
   assert.ok(block, "no JSON block under ### `.mcp.json`");
   assert.deepEqual(JSON.parse(block[1]), config);
+});
+
+// The Grok Bot Directory reads the manifest and the skills of this repo, and gives a Bot the text of each skill.
+test("skills: every tool they name is in the README table, and the manifest is what the directory lists", () => {
+  const skills = new URL("../skills/", import.meta.url);
+  const names = readdirSync(skills);
+  assert.ok(names.length > 0, "no skill");
+  for (const name of names) {
+    const text = readFileSync(new URL(`${name}/SKILL.md`, skills), "utf8");
+    assert.match(text, new RegExp(`^---\\nname: ${name}\\ndescription: .{40,1024}\\n---\\n`), `${name}: front matter`);
+    for (const [, tool] of text.matchAll(/`((?:memory|team|keyed|upsert|task)_[a-z_]+)`/g)) {
+      assert.ok(toolsBlock().includes(`\`${tool}\``), `${name} names ${tool}, which the README does not list`);
+    }
+  }
+  const plugin = JSON.parse(readFileSync(new URL("../.plugin/plugin.json", import.meta.url), "utf8"));
+  assert.equal(plugin.name, "valorbrain");
+  assert.ok(plugin.description.length <= 500, "description too long for a listing");
 });
