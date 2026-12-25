@@ -43,7 +43,7 @@ diz onde achar o token certo. A ordem:
    outra coisa é a chave REST e é ignorada aqui)
 4. o `mcp_token` que `npx -y @valorbrain/cli init --agent` gravou em
    `~/.valorbrain/config.json` — para os agentes que ainda não têm token salvo
-   neste computador (os já conectados mantêm o seu; `--relogin` troca todos)
+   neste computador (os já conectados mantêm o seu; `--relogin` troca todos, inclusive o que o `init --agent` criou)
 5. sem nada disso, o login pelo navegador (abaixo)
 
 ## Onde o instalador escreve

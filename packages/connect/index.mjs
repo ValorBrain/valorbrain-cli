@@ -141,9 +141,11 @@ Options
                     VALORBRAIN_NO_BROWSER=1). Needed to log in from CI or
                     piped output, which otherwise stop and ask for --token;
                     SSH sessions never open a browser.
-  --relogin         replace the tokens of agents already connected on this
-                    computer (by default a re-run keeps them and only
-                    approves the agents that are new)
+  --relogin         sign in as yourself in the browser and replace the tokens
+                    of the agents on this computer, the one saved by
+                    \`init --agent\` included (by default a re-run keeps them
+                    and only approves the agents that are new). With your own
+                    token, what you decide is recorded as yours.
   --app URL         ValorBrain app for the approval (default https://valorbrain.valor.digital,
                     or VALORBRAIN_APP_URL)
   --api URL         engine base URL (default: the engine of the app that approved
@@ -1900,14 +1902,19 @@ async function main() {
     return 0;
   }
 
-  const resolved = resolveInstallToken({ flag: args.token, env: process.env, home, install: !args.status && !args.remove });
+  // --relogin asks for the person: the token an agent created with the workspace
+  // (`init --agent`) has none, so it is no answer to it.
+  const resolved = resolveInstallToken({ flag: args.token, env: process.env, home, install: !args.status && !args.remove && !args.relogin });
   if (resolved.error) {
     console.error(`${C.red}✗${C.off} ${resolved.error}`);
     return 2;
   }
   for (const w of resolved.warnings) console.error(`${C.yellow}!${C.off} ${w}`);
   let token = resolved.token;
-  if (resolved.source === "cli") console.log(`${C.dim}Using the MCP token saved by @valorbrain/cli (~/.valorbrain/config.json)${C.off}`);
+  if (resolved.source === "cli") {
+    console.log(`${C.dim}Using the MCP token saved by @valorbrain/cli (~/.valorbrain/config.json). An agent created it, so it speaks for no one: ` +
+      `once you have claimed the workspace, run this with --relogin to sign in, and what you decide is recorded as yours.${C.off}`);
+  }
   // Filled by the browser login: the computer's token under each harness it
   // approved (one token per computer, shared by the agents on it), and the
   // engine URL the app that approved the computer belongs to. Agents already
@@ -1982,7 +1989,7 @@ async function main() {
 
   // The CLI's token is a fallback for agents that have none of their own: an
   // agent already connected on this computer keeps its saved token.
-  if (resolved.source === "cli" && !args.relogin) {
+  if (resolved.source === "cli") {
     for (const harness of targets) {
       const saved = readCreds(home, harness);
       if (saved?.token) savedTokens[harness] = saved.token;
@@ -1998,7 +2005,8 @@ async function main() {
     // an invitation for whoever reads the log to wire this machine to their
     // own workspace. Fail fast, as 0.5 did, unless asked to print the link.
     if (isUnattended() && !args.noBrowser && process.env.VALORBRAIN_NO_BROWSER !== "1") {
-      console.error("No token, and nobody here to approve in a browser (CI or piped output). Pass --token vbm_… (Settings → MCP Tokens), set VALORBRAIN_MCP_TOKEN, run `npx -y @valorbrain/cli init --agent` first, or add --no-browser to print the approval link anyway.");
+      console.error("No token, and nobody here to approve in a browser (CI or piped output). Pass --token vbm_… (Settings → MCP Tokens), set VALORBRAIN_MCP_TOKEN, " +
+        `${args.relogin ? "" : "run `npx -y @valorbrain/cli init --agent` first, "}or add --no-browser to print the approval link anyway.`);
       return 2;
     }
 

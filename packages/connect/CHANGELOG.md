@@ -1,5 +1,14 @@
 # Changelog — @valorbrain/connect
 
+## 0.16.3 — 2026-12-25
+
+- **`--relogin` abre o login mesmo quando um agente criou a conta.** Com um token
+  salvo pelo `npx -y @valorbrain/cli init --agent`, o comando usava esse token e
+  nunca abria o navegador. Esse token não é de ninguém: o que a pessoa decide fica
+  registrado como palavra do agente. Agora `--relogin` ignora o token do CLI, a
+  pessoa entra com a conta dela e os agentes do computador passam a usar o token
+  dela. Quem conecta com o token do CLI vê a explicação na mesma linha.
+
 ## 0.16.2 — 2026-12-14
 
 - **Auto-evolução de regras e hooks sem inanição entre harnesses.** O throttle

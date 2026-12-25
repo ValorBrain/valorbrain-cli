@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -327,6 +327,45 @@ test('a re-run keeps the agents already connected and only approves the new one'
         assert.equal(third.code, 0, third.stderr);
         assert.equal(seen.code, null);
         assert.match(third.stdout, /Already connected: claude-code, codex/);
+    } finally {
+        server.close();
+        rmSync(h, { recursive: true, force: true });
+    }
+});
+
+test('--relogin signs the person in even when an agent created the account, and the first run says why', async () => {
+    const { server, seen, url } = await stubAppAndEngine();
+    const h = mkdtempSync(join(tmpdir(), 'vb-connect-login-'));
+    try {
+        mkdirSync(join(h, '.claude'), { recursive: true });
+        mkdirSync(join(h, '.valorbrain'), { recursive: true });
+        writeFileSync(join(h, '.valorbrain', 'config.json'), JSON.stringify({ api_key: 'vb_agent_x', mcp_token: 'vbm_from_the_agent', engine_url: url }));
+        const env = { VALORBRAIN_APP_URL: url, VALORBRAIN_API_URL: url };
+        const auth = () => JSON.parse(readFileSync(join(h, '.claude.json'), 'utf-8')).mcpServers.valorbrain.headers.Authorization;
+
+        const first = await runCliIn(h, ['--harness', 'claude-code'], env);
+        assert.equal(first.code, 0, first.stderr);
+        assert.equal(seen.code, null); // the agent's token is enough to connect
+        assert.equal(auth(), 'Bearer vbm_from_the_agent');
+        assert.match(first.stdout, /--relogin to sign in/);
+
+        // Nobody to open a browser: says how to go on, and does not send the person back to the agent's token.
+        const alone = await runCliIn(h, ['--harness', 'claude-code', '--relogin'], { ...env, CI: '1' });
+        assert.equal(alone.code, 2);
+        assert.match(alone.stderr, /--no-browser/);
+        assert.doesNotMatch(alone.stderr, /init --agent/);
+
+        const signed = await runCliIn(h, ['--harness', 'claude-code', '--relogin', '--no-browser'], env);
+        assert.equal(signed.code, 0, signed.stderr);
+        assert.deepEqual(seen.code.harnesses, ['claude-code']);
+        assert.equal(auth(), 'Bearer vbm_computer');
+
+        // From here on the person's token stays, with or without the CLI's in the config.
+        seen.code = null;
+        const again = await runCliIn(h, ['--harness', 'claude-code'], env);
+        assert.equal(again.code, 0, again.stderr);
+        assert.equal(seen.code, null);
+        assert.equal(auth(), 'Bearer vbm_computer');
     } finally {
         server.close();
         rmSync(h, { recursive: true, force: true });
