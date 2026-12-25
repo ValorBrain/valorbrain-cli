@@ -360,12 +360,23 @@ test('--relogin signs the person in even when an agent created the account, and 
         assert.deepEqual(seen.code.harnesses, ['claude-code']);
         assert.equal(auth(), 'Bearer vbm_computer');
 
+        // A token in the environment does not answer it either, and --token is another request.
+        seen.code = null;
+        const withEnv = await runCliIn(h, ['--harness', 'claude-code', '--relogin', '--no-browser'], { ...env, VALORBRAIN_MCP_TOKEN: 'vbm_shared_by_everyone' });
+        assert.equal(withEnv.code, 0, withEnv.stderr);
+        assert.deepEqual(seen.code.harnesses, ['claude-code']);
+        assert.equal(auth(), 'Bearer vbm_computer_2');
+        assert.match(withEnv.stderr, /VALORBRAIN_MCP_TOKEN is set in this terminal/);
+        const both = await runCliIn(h, ['--harness', 'claude-code', '--relogin', '--token', 'vbm_mine'], env);
+        assert.equal(both.code, 2);
+        assert.equal(auth(), 'Bearer vbm_computer_2');
+
         // From here on the person's token stays, with or without the CLI's in the config.
         seen.code = null;
         const again = await runCliIn(h, ['--harness', 'claude-code'], env);
         assert.equal(again.code, 0, again.stderr);
         assert.equal(seen.code, null);
-        assert.equal(auth(), 'Bearer vbm_computer');
+        assert.equal(auth(), 'Bearer vbm_computer_2');
     } finally {
         server.close();
         rmSync(h, { recursive: true, force: true });

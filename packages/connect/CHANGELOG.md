@@ -1,5 +1,13 @@
 # Changelog — @valorbrain/connect
 
+## 0.16.4 — 2026-12-25
+
+- **`--relogin` sempre abre o login da pessoa.** Com `VALORBRAIN_MCP_TOKEN` (ou
+  um `vbm_` em `VALORBRAIN_TOKEN`) no ambiente, ele regravava esse token em todos
+  os agentes e não pedia login nenhum. Agora ignora o token do ambiente e avisa
+  que o agente que lê a variável continua com ela. `--relogin` junto com
+  `--token` para com erro: são dois pedidos diferentes.
+
 ## 0.16.3 — 2026-12-25
 
 - **`--relogin` abre o login mesmo quando um agente criou a conta.** Com um token
