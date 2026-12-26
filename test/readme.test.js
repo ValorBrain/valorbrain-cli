@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { DEFAULT_MCP_URL } from "../lib/config.js";
+import { TEAM_MCP_URL } from "../lib/config.js";
 
 // MCP directories (Kiro's registry among them) read the README to decide
 // whether to list the server: a one-click install link, a privacy policy and
@@ -19,7 +19,8 @@ test("README: the Add to Kiro link installs the hosted MCP server", () => {
   for (const link of links) {
     assert.equal(link.searchParams.get("name"), "valorbrain");
     const config = JSON.parse(link.searchParams.get("config"));
-    assert.equal(config.url, DEFAULT_MCP_URL);
+    // A new connection gets the 15 tools of ?profile=team (FB-0605).
+    assert.equal(config.url, TEAM_MCP_URL);
     // The link must never carry a credential: OAuth happens in Kiro.
     assert.equal(config.headers, undefined);
     assert.doesNotMatch(link.href, /vbm_|vb_agent_/);
@@ -46,16 +47,17 @@ test("README: the VS Code and Cursor buttons install the hosted MCP server, with
     assert.equal(link.searchParams.get("name"), "valorbrain");
     assert.doesNotMatch(link.href, /vbm_|vb_agent_/);
   }
-  for (const link of vscode) assert.deepEqual(JSON.parse(link.searchParams.get("config")), { type: "http", url: DEFAULT_MCP_URL });
-  for (const link of cursor) assert.deepEqual(JSON.parse(atob(link.searchParams.get("config"))), { url: DEFAULT_MCP_URL });
+  for (const link of vscode) assert.deepEqual(JSON.parse(link.searchParams.get("config")), { type: "http", url: TEAM_MCP_URL });
+  for (const link of cursor) assert.deepEqual(JSON.parse(atob(link.searchParams.get("config"))), { url: TEAM_MCP_URL });
 });
 
 test("README: the commands under Connect name the hosted MCP server", () => {
   const code = readme.match(/code --add-mcp '([^']+)'/);
   assert.ok(code, "no code --add-mcp command");
-  assert.deepEqual(JSON.parse(code[1]), { name: "valorbrain", type: "http", url: DEFAULT_MCP_URL });
+  assert.deepEqual(JSON.parse(code[1]), { name: "valorbrain", type: "http", url: TEAM_MCP_URL });
+  // Quoted: unquoted, zsh reads the `?` as a glob and refuses the command.
   for (const cmd of ["claude mcp add --transport http --scope user valorbrain", "codex mcp add valorbrain --url"]) {
-    assert.ok(readme.includes(`${cmd} ${DEFAULT_MCP_URL}\``), `${cmd} does not name ${DEFAULT_MCP_URL}`);
+    assert.ok(readme.includes(`${cmd} '${TEAM_MCP_URL}'`), `${cmd} does not name '${TEAM_MCP_URL}'`);
   }
 });
 
@@ -104,7 +106,7 @@ test(".mcp.json: the hosted server over Streamable HTTP, with no credential", ()
   assert.doesNotMatch(raw, /vbm_|vb_agent_|Bearer|Authorization/i);
   const config = JSON.parse(raw);
   assert.deepEqual(Object.keys(config.mcpServers), ["valorbrain"]);
-  assert.deepEqual(config.mcpServers.valorbrain, { type: "http", url: `${DEFAULT_MCP_URL}?profile=team` });
+  assert.deepEqual(config.mcpServers.valorbrain, { type: "http", url: TEAM_MCP_URL });
   const block = readme.match(/### `\.mcp\.json`[\s\S]*?```json\n([\s\S]*?)```/);
   assert.ok(block, "no JSON block under ### `.mcp.json`");
   assert.deepEqual(JSON.parse(block[1]), config);

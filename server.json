@@ -17,13 +17,13 @@
       ]
     }
   ],
-  "version": "0.6.0",
+  "version": "0.7.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@valorbrain/cli",
-      "version": "0.6.0",
+      "version": "0.7.0",
       "transport": {
         "type": "stdio"
       },
@@ -31,6 +31,11 @@
         {
           "type": "positional",
           "value": "mcp"
+        },
+        {
+          "type": "named",
+          "name": "--profile",
+          "value": "team"
         }
       ],
       "environmentVariables": [
@@ -46,7 +51,7 @@
   "remotes": [
     {
       "type": "streamable-http",
-      "url": "https://mcpbrain.valor.digital/mcp"
+      "url": "https://mcpbrain.valor.digital/mcp?profile=team"
     }
   ]
 }
