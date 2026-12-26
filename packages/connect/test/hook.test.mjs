@@ -1,7 +1,7 @@
 // Hook client, protocol v2 (ADR-058). Run: npm test (node --test test/)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -860,6 +860,24 @@ test('antigravity: SessionStart + PreInvocation gates recall to invocation 0, St
         payload: { ...common, hookEventName: 'PreInvocation', invocationNum: 0, lastUserInput: 'now check staging' },
     });
     assert.deepEqual(JSON.parse(nextTurn.out), { injectSteps: [{ systemMessage: { systemMessage: 'ctx:prompt:now check staging' } }] });
+});
+
+test('antigravity: the prompt of the turn is not written to the state file', async () => {
+    const h = withCreds(home());
+    const fake = api({ '/api/v1/hooks/cue': () => ({ ok: true, context: 'ctx', policy: DEFAULT_POLICY }) });
+    const secret = ['Zk9m', 'fake', 'Q2p7'].join('');
+    await run(['prompt', '--harness=antigravity'], {
+        h, fake, now: T0,
+        payload: { conversationId: 'agy-text', hookEventName: 'PreInvocation', invocationNum: 0, lastUserInput: `PGPASSWORD=${secret} psql -c 'select 1'` },
+    });
+    assert.equal(fake.calls.length, 1);
+    const dir = join(h, '.valorbrain', 'state', 'hooks');
+    const files = readdirSync(dir).filter((f) => f.endsWith('.json'));
+    assert.ok(files.length > 0, 'the turn saved its state');
+    for (const f of files) {
+        const text = readFileSync(join(dir, f), 'utf8');
+        assert.deepEqual({ secret: text.includes(secret), prompt: text.includes('psql') }, { secret: false, prompt: false });
+    }
 });
 
 test('devin: speaks Claude-compatible JSON envelopes with harness=devin', async () => {
