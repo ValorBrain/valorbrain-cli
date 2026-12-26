@@ -98,6 +98,17 @@ commands carry `--api <engine>` so connect talks to that engine. With
 an existing config (that would create a second account and drop both keys);
 pass `--force` to replace it, and a backup is written first.
 
+## Do your agents pass decisions on?
+
+```bash
+npx @valorbrain/cli telephone                # Claude Code hears a decision, another Claude Code gets the work
+npx @valorbrain/cli telephone claude codex   # and here Codex gets it
+```
+
+It is the game of telephone, played in temporary copies of your repository with your own login in each agent. No
+account here, and nothing is sent to us. If the message gets lost, it plays again with one line in `AGENTS.md` and
+shows you the difference. [How it works and what it touches](https://github.com/ValorBrain/agent-telephone).
+
 ## Commands
 
 | Command | What it does |
@@ -113,6 +124,7 @@ pass `--force` to replace it, and a backup is written first.
 | `forget <docid>` | Forgets a memory (soft delete; it stops appearing in search) |
 | `list` | Lists collections |
 | `status` | Local config + remote health |
+| `telephone [claude\|codex] [claude\|codex]` | A game that needs no account: tells one agent a decision and shows whether the next one knows it. See [Do your agents pass decisions on?](#do-your-agents-pass-decisions-on) |
 | `mcp [--token vbm_…]` | Bridges stdio MCP clients to the hosted MCP server (uses the saved `mcp_token`) |
 | `help --json` | The whole surface, machine-readable — generated from the same spec the parser enforces |
 
