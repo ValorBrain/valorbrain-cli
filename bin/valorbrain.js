@@ -15,6 +15,7 @@ import { cmdInit } from "../lib/cmd-init.js";
 import { cmdAdd, cmdSearch, cmdList, cmdForget } from "../lib/cmd-memory.js";
 import { cmdImport } from "../lib/cmd-import.js";
 import { cmdStatus, cmdIdentify } from "../lib/cmd-status.js";
+import { cmdCrosstalk } from "../lib/cmd-crosstalk.js";
 import { cmdSchema, cmdDiscover } from "../lib/cmd-surface.js";
 import { runMcpProxy } from "../lib/mcp-proxy.js";
 import { parseArgv, describeSurface } from "../lib/args.js";
@@ -53,6 +54,9 @@ Commands:
   discover [query] [--kind ...]              Search commands, MCP tools, governance flags, and error codes
   telephone [claude|codex] [claude|codex]    Tell one agent a decision and see whether the next one knows it (no account)
        [--say <text> --then <text>] [--to <folder>] [--memory <server>] [--yes]
+  crosstalk [folder]                         What reaches one project from another in Claude Code (no account)
+       [--fix] [--dry-run]                   Add the settings that keep them apart
+       [--only memory|connectors|files]
   mcp [--token vbm_… | --token-file <path>]  Bridge stdio MCP clients to the hosted MCP server
                                              (default token: mcp_token from the config, or VALORBRAIN_MCP_TOKEN)
   help                                       This help (help --json: the whole surface)
@@ -133,6 +137,7 @@ async function main(argv) {
       case "schema":   return await cmdSchema(parsed, ctx);
       case "discover": return await cmdDiscover(parsed, ctx);
       case "mcp":      return await runMcpProxy(parsed);
+      case "crosstalk": return await cmdCrosstalk(parsed, ctx);
     }
   } catch (e) {
     return report(e, json);
