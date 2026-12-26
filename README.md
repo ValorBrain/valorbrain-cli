@@ -9,9 +9,9 @@ editor opens a sign-in page with Google or e-mail. The same memory is there in
 Claude Code, Codex, Cursor, VS Code, Gemini CLI, Kiro and any client that speaks
 MCP. The free plan is one person with all of their agents, and needs no card.
 
-[![Install in VS Code](https://img.shields.io/badge/VS_Code-Install-0098FF?logo=githubcopilot&logoColor=white)](https://vscode.dev/redirect/mcp/install?name=valorbrain&config=%7B%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fmcpbrain.valor.digital%2Fmcp%22%7D)
-[![Add to Cursor](https://img.shields.io/badge/Cursor-Add-000000?logo=cursor&logoColor=white)](https://cursor.com/install-mcp?name=valorbrain&config=eyJ1cmwiOiJodHRwczovL21jcGJyYWluLnZhbG9yLmRpZ2l0YWwvbWNwIn0%3D)
-[![Add to Kiro](https://kiro.dev/images/add-to-kiro.svg)](https://kiro.dev/launch/mcp/add?name=valorbrain&config=%7B%22url%22%3A%22https%3A%2F%2Fmcpbrain.valor.digital%2Fmcp%22%2C%22disabled%22%3Afalse%2C%22autoApprove%22%3A%5B%5D%7D)
+[![Install in VS Code](https://img.shields.io/badge/VS_Code-Install-0098FF?logo=githubcopilot&logoColor=white)](https://vscode.dev/redirect/mcp/install?name=valorbrain&config=%7B%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fmcpbrain.valor.digital%2Fmcp%3Fprofile%3Dteam%22%7D)
+[![Add to Cursor](https://img.shields.io/badge/Cursor-Add-000000?logo=cursor&logoColor=white)](https://cursor.com/install-mcp?name=valorbrain&config=eyJ1cmwiOiJodHRwczovL21jcGJyYWluLnZhbG9yLmRpZ2l0YWwvbWNwP3Byb2ZpbGU9dGVhbSJ9)
+[![Add to Kiro](https://kiro.dev/images/add-to-kiro.svg)](https://kiro.dev/launch/mcp/add?name=valorbrain&config=%7B%22url%22%3A%22https%3A%2F%2Fmcpbrain.valor.digital%2Fmcp%3Fprofile%3Dteam%22%2C%22disabled%22%3Afalse%2C%22autoApprove%22%3A%5B%5D%7D)
 [![Emerging in Awesome AI Agents](https://img.shields.io/badge/Emerging_in-Awesome_AI_Agents-0969da)](https://github.com/NipunaRanasinghe/awesome-ai-agents/blob/main/EMERGING.md)
 
 [Website](https://valorbrain.si/) ·
@@ -40,15 +40,18 @@ The session that answered never saw that decision being made.
 
 ## Connect
 
-The server is `https://mcpbrain.valor.digital/mcp` (Streamable HTTP, OAuth).
+The server is `https://mcpbrain.valor.digital/mcp?profile=team` (Streamable HTTP, OAuth): the 15 tools of daily work.
+Without `?profile=team`, `https://mcpbrain.valor.digital/mcp` serves every tool (list below). With all of
+them and their instructions, agents tend to skip the skills you wrote yourself, so a new connection starts
+with the 15; a client already connected to `/mcp` keeps it.
 
 | Client | How |
 |---|---|
-| VS Code with GitHub Copilot | The button above, or `code --add-mcp '{"name":"valorbrain","type":"http","url":"https://mcpbrain.valor.digital/mcp"}'` |
+| VS Code with GitHub Copilot | The button above, or `code --add-mcp '{"name":"valorbrain","type":"http","url":"https://mcpbrain.valor.digital/mcp?profile=team"}'` |
 | Cursor | The button above |
-| Claude Code | `claude mcp add --transport http --scope user valorbrain https://mcpbrain.valor.digital/mcp`, then `/mcp` to sign in |
+| Claude Code | `claude mcp add --transport http --scope user valorbrain 'https://mcpbrain.valor.digital/mcp?profile=team'`, then `/mcp` to sign in |
 | Claude on the web, desktop and mobile | [Connectors](https://claude.ai/customize/connectors) > **Add** > **Add custom connector**, with the URL |
-| Codex | `codex mcp add valorbrain --url https://mcpbrain.valor.digital/mcp`, and the sign-in opens. `codex mcp login valorbrain` signs in again later |
+| Codex | `codex mcp add valorbrain --url 'https://mcpbrain.valor.digital/mcp?profile=team'`, and the sign-in opens. `codex mcp login valorbrain` signs in again later |
 | Gemini CLI | `gemini extensions install https://github.com/ValorBrain/valorbrain-plugin` |
 | Kiro | The button above |
 
@@ -128,7 +131,7 @@ Tested on Claude Code 2.1.358. [What crosses, and why](https://valorbrain.si/blo
 
 | Command | What it does |
 |---|---|
-| `init --agent [--agent-caller <platform>] [--ref <tag>] [--force]` | Creates an account with a REST key and an MCP token. `--ref` records where the signup came from (a guide, a post) as the account's origin |
+| `init --agent [--agent-caller <platform>] [--ref <tag>] [--profile team\|full] [--force]` | Creates an account with a REST key and an MCP token. `--ref` records where the signup came from (a guide, a post) as the account's origin. The MCP address saved is the team one (`?profile=team`, 15 tools); `--profile full` saves the bare `/mcp` |
 | `init --email <address> [--otp <code>] [--ref <tag>]` | Binds the account to an email via OTP — **neither credential changes**. With `--json`, the first call sends the code and the second (`--otp`) verifies it; `--ref` goes with the verify |
 | `identify <platform>` | Records which agent is calling (idempotent) |
 | `add <text>` / `--file <path>` | Stores a memory (`--collection`, `--title`, `--type decision\|observation\|problem\|milestone\|handoff\|lesson\|note`, `--sensitivity public\|internal\|private\|company_confidential`) |
@@ -141,7 +144,7 @@ Tested on Claude Code 2.1.358. [What crosses, and why](https://valorbrain.si/blo
 | `status` | Local config + remote health |
 | `telephone [claude\|codex] [claude\|codex]` | A game that needs no account: tells one agent a decision and shows whether the next one knows it. See [Do your agents pass decisions on?](#do-your-agents-pass-decisions-on) |
 | `crosstalk [folder] [--fix [--only memory\|connectors\|files] [--dry-run]]` | Needs no account: what reaches one project from another in Claude Code, and the settings that stop it. See [Do your projects mix?](#do-your-projects-mix) |
-| `mcp [--token vbm_…]` | Bridges stdio MCP clients to the hosted MCP server (uses the saved `mcp_token`) |
+| `mcp [--token vbm_…] [--profile team\|full]` | Bridges stdio MCP clients to the hosted MCP server (uses the saved `mcp_token` and `mcp_url`; `--profile` picks the team or the full tool set) |
 | `help --json` | The whole surface, machine-readable — generated from the same spec the parser enforces |
 
 Global flags work in any position, before or after the command: `--json` for
@@ -217,12 +220,16 @@ Clients that speak streamable HTTP connect directly, with the MCP token as a
 bearer (Claude Code example):
 
 ```bash
-claude mcp add --transport http --scope user valorbrain https://mcpbrain.valor.digital/mcp \
+claude mcp add --transport http --scope user valorbrain 'https://mcpbrain.valor.digital/mcp?profile=team' \
   --header "Authorization: Bearer vbm_…"
 ```
 
 Clients that only speak stdio go through the proxy, which reads the saved
-`mcp_token` (or `--token` / `VALORBRAIN_MCP_TOKEN`):
+`mcp_token` (or `--token` / `VALORBRAIN_MCP_TOKEN`) and the saved `mcp_url`.
+`init --agent` saves the team address (`--profile full` there saves the bare
+`/mcp`); `mcp --profile team|full` picks one for a single client, and without a
+saved address and without `--profile` the proxy uses the bare `/mcp`, as it
+always did:
 
 ```json
 {
@@ -249,7 +256,7 @@ configuration; Kiro shows it for confirmation before writing anything:
 {
   "mcpServers": {
     "valorbrain": {
-      "url": "https://mcpbrain.valor.digital/mcp",
+      "url": "https://mcpbrain.valor.digital/mcp?profile=team",
       "disabled": false,
       "autoApprove": []
     }
@@ -427,8 +434,9 @@ Point at your own deployment:
 valorbrain --url https://your-engine.example.com init --agent
 ```
 
-REST base default: `https://valorbrain-api.valor.digital` · MCP default:
-`https://mcpbrain.valor.digital/mcp`
+REST base default: `https://valorbrain-api.valor.digital` · MCP address a new
+account saves: `https://mcpbrain.valor.digital/mcp?profile=team` (the proxy
+without a saved address: `https://mcpbrain.valor.digital/mcp`)
 
 ## Support
 

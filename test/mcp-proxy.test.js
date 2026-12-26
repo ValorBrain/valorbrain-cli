@@ -25,7 +25,7 @@ async function fakeMcp(status, body) {
     let data = "";
     req.on("data", (c) => { data += c; });
     req.on("end", () => {
-      calls.push({ authorization: req.headers.authorization, body: data });
+      calls.push({ authorization: req.headers.authorization, body: data, path: req.url });
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(typeof body === "string" ? body : JSON.stringify(body));
     });
@@ -113,6 +113,23 @@ test("a JSON-RPC answer is forwarded untouched, with the saved mcp_token as bear
     assert.equal(mcp.calls.length, 1);
     assert.equal(mcp.calls[0].authorization, `Bearer ${VBM}`);
     assert.equal(JSON.parse(mcp.calls[0].body).method, "initialize");
+  } finally {
+    await mcp.close();
+  }
+});
+
+test("the saved address is used as it is; --profile picks the team or the full tool set (FB-0605)", async () => {
+  const result = { jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-06-18", capabilities: {} } };
+  const mcp = await fakeMcp(200, result);
+  try {
+    // Wired before profiles: the bare address stays, so the client keeps its tools.
+    const bare = freshHome({ tenant_id: "t", mcp_token: VBM, mcp_url: mcp.url });
+    await proxy([], { home: bare, send: INIT });
+    await proxy(["--profile", "team"], { home: bare, send: INIT });
+    const team = freshHome({ tenant_id: "t", mcp_token: VBM, mcp_url: `${mcp.url}?profile=team` });
+    await proxy([], { home: team, send: INIT });
+    await proxy(["--profile", "full"], { home: team, send: INIT });
+    assert.deepEqual(mcp.calls.map((c) => c.path), ["/mcp", "/mcp?profile=team", "/mcp?profile=team", "/mcp"]);
   } finally {
     await mcp.close();
   }

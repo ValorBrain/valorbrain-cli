@@ -30,6 +30,8 @@ const SIGNUP = {
   expires_at: "2099-01-01T00:00:00.000Z",
   message: "Surface to your human: claim with `valorbrain init --email <addr>`.",
 };
+// What a new account is wired to (FB-0605), whichever address the engine answered.
+const TEAM_URL = `${SIGNUP.mcp_url}?profile=team`;
 
 async function fakeEngine(signupBody, { claim = { ok: true, emailed: true, expires_in_minutes: 15 }, verify = { ok: true, tenant_id: signupBody.tenant_id } } = {}) {
   const calls = [];
@@ -115,13 +117,13 @@ test("init --agent saves both credentials and reports them with --json", async (
     assert.equal(out.ok, true);
     assert.equal(out.api_key, API_KEY);
     assert.equal(out.mcp_token, MCP_TOKEN);
-    assert.equal(out.mcp_url, SIGNUP.mcp_url);
+    assert.equal(out.mcp_url, TEAM_URL);
     assert.equal(out.notice, SIGNUP.message);
 
     const cfg = readConfig(home);
     assert.equal(cfg.api_key, API_KEY);
     assert.equal(cfg.mcp_token, MCP_TOKEN);
-    assert.equal(cfg.mcp_url, SIGNUP.mcp_url);
+    assert.equal(cfg.mcp_url, TEAM_URL);
     assert.equal(cfg.tenant_id, SIGNUP.tenant_id);
     assert.equal(cfg.agent_caller, "claude-code");
     if (process.platform !== "win32") {
@@ -131,6 +133,23 @@ test("init --agent saves both credentials and reports them with --json", async (
     assert.equal(engine.calls.length, 1);
   } finally {
     await engine.close();
+  }
+});
+
+test("init --agent --profile full saves the bare address; an engine that already answers team is kept as it is", async () => {
+  const engine = await fakeEngine(SIGNUP);
+  const teamEngine = await fakeEngine({ ...SIGNUP, mcp_url: TEAM_URL });
+  try {
+    const full = freshHome();
+    const r = await run(["init", "--agent", "--profile", "full", "--json"], { home: full, url: engine.url });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(readConfig(full).mcp_url, SIGNUP.mcp_url);
+    const team = freshHome();
+    assert.equal((await run(["init", "--agent", "--json"], { home: team, url: teamEngine.url })).status, 0);
+    assert.equal(readConfig(team).mcp_url, TEAM_URL);
+  } finally {
+    await engine.close();
+    await teamEngine.close();
   }
 });
 
@@ -155,7 +174,8 @@ test("init --agent --json lists connect commands without leaking mcp_token, dete
     assert.match(next.connect[0].consent, /--harness codex --prompt off` and `--checkpoint off`.*VALORBRAIN_SEND_PROMPT=off.*only the hooks, re-run the install with --mcp-only; --remove undoes everything/);
     assert.equal(next.connect[0].mcp_only, `npx -y @valorbrain/connect@latest --api ${engine.url} --harness codex --mcp-only`);
     assert.match(next.connect[0].consent, /what-leaves-your-machine/);
-    assert.equal(next.connect[0].mcp_manual, `codex mcp add valorbrain --url ${SIGNUP.mcp_url} --bearer-token-env-var VALORBRAIN_MCP_TOKEN`);
+    // Quoted: unquoted, zsh reads the `?` as a glob and refuses the command.
+    assert.equal(next.connect[0].mcp_manual, `codex mcp add valorbrain --url '${TEAM_URL}' --bearer-token-env-var VALORBRAIN_MCP_TOKEN`);
     const gemini = next.connect.find((c) => c.client === "gemini");
     assert.equal(gemini.harness, "gemini-cli");
     // Gemini CLI passes the env to its hooks except on a GitHub runner (its strict allowlist).
@@ -165,7 +185,7 @@ test("init --agent --json lists connect commands without leaking mcp_token, dete
     const claude = next.connect.find((c) => c.client === "claude-code");
     assert.equal(claude.detected, false);
     assert.equal(claude.mcp_manual,
-      `claude mcp add --transport http --scope user valorbrain ${SIGNUP.mcp_url} --header "Authorization: Bearer $VALORBRAIN_MCP_TOKEN"`);
+      `claude mcp add --transport http --scope user valorbrain '${TEAM_URL}' --header "Authorization: Bearer $VALORBRAIN_MCP_TOKEN"`);
     assert.equal(next.stdio, "npx -y @valorbrain/cli mcp");
     assert.equal(next.doc, "https://valorbrain.com.br/connect.md");
     assert.match(next.verify, /memory_prepare/);

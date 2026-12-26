@@ -10,6 +10,7 @@ npx -y @valorbrain/connect@latest --harness kiro             # um harness
 npx -y @valorbrain/connect@latest --token vbm_xxx            # com um token que você já tem (sem navegador)
 npx -y @valorbrain/connect@latest --token vbm_xxx --dry-run  # mostra o plano
 npx -y @valorbrain/connect@latest --harness codex --mcp-only # só MCP + instruções, sem hooks
+npx -y @valorbrain/connect@latest --harness codex --profile full  # todas as ferramentas (o padrão novo são 15)
 npx -y @valorbrain/connect@latest --status                   # o que está instalado (e o modo)
 npx -y @valorbrain/connect@latest --token vbm_xxx --remove   # desfaz
 npx -y @valorbrain/connect@latest --harness codex --prompt off       # não envia o prompt (só muda a escolha)
@@ -67,6 +68,43 @@ Engine próprio (self-hosted): gere a chave do engine
 no engine) e confie nela aqui com
 `VALORBRAIN_MANIFEST_PUBLIC_KEYS=<chave pública em base64>` (várias, separadas
 por vírgula). Não há como desligar a verificação.
+
+## Quais ferramentas: `--profile team|full` (0.17)
+
+Instalação nova (o harness ainda não tem a entrada `valorbrain`) aponta o MCP
+para `/mcp?profile=team`: as 15 ferramentas do dia a dia (contexto, busca,
+fatos, gravar, tarefas, o time). Com as 36 do `/mcp` e as instruções delas, o
+Sonnet 5.5 deixou de usar as skills do próprio cliente (0 de 15 execuções;
+13 de 15 com o perfil team). O bloco de instruções que vai junto cita só as
+ferramentas desse endereço. Os hooks são os mesmos nos dois endereços, e o que
+eles entregam só cita ferramentas que os dois têm (`memory_used` aparece como
+"se você tiver").
+
+- Quem já tem a entrada continua no endereço dela: re-run, `--relogin`,
+  `--mcp-only` e upgrade pedem ao engine o manifesto do perfil que está no
+  disco. O self-heal nunca mexe na entrada.
+- O self-heal roda a versão que o engine fixou para os hooks. Uma 0.17 ou mais
+  nova pede o manifesto do perfil da entrada. Até o engine fixar a 0.17, quem
+  roda é a 0.16.2, que pede o manifesto sem perfil; como hooks e plugin são os
+  mesmos nos dois perfis e as instruções só são regravadas quando a versão do
+  contrato muda, ela não troca nada nesse intervalo. (Se o contrato mudasse de
+  versão antes, ela regravaria as instruções com o texto completo; por isso o
+  engine fixa a 0.17 antes de mudar o contrato.)
+- Arquivo de configuração que existe mas não dá para ler (JSON com comentário,
+  por exemplo) conta como instalação existente de endereço desconhecido: o
+  connect grava as instruções completas, que servem aos dois endereços, diz
+  qual arquivo não leu e que `--profile team` (ou `full`) escolhe. O connect
+  não traz leitor de JSONC: o mesmo arquivo já era recusado na hora de gravar a
+  entrada MCP.
+- `--profile full` grava (ou troca para) o `/mcp` com o contrato completo;
+  `--profile team` volta. Outro valor sai com código 2.
+- `--status` mostra o perfil na linha do MCP (`team: 15 tools` / `full: every
+  tool`); `--remove` tira a entrada e as instruções dos dois.
+- O Hermes fica sempre no `/mcp`: o plugin de memória dele cita ferramentas que
+  o perfil team não lista.
+- Engine anterior ao perfil (sem `profile=team` em `/setup/artifacts`) responde
+  o manifesto completo; o connect instala esse e diz que o engine só serve o
+  conjunto completo.
 
 ## Só MCP, sem hooks (0.9)
 

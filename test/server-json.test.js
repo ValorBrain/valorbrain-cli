@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { DEFAULT_MCP_URL } from "../lib/config.js";
+import { TEAM_MCP_URL } from "../lib/config.js";
 
 // server.json is what the official MCP Registry lists
 // (registry.modelcontextprotocol.io). These checks keep it in step with the
@@ -26,7 +26,8 @@ test("server.json: the remote is the hosted MCP server the CLI uses", () => {
   assert.ok(Array.isArray(server.remotes) && server.remotes.length >= 1);
   const remote = server.remotes[0];
   assert.equal(remote.type, "streamable-http");
-  assert.equal(remote.url, DEFAULT_MCP_URL);
+  // What a new connection gets (FB-0605): the 15 tools of ?profile=team.
+  assert.equal(remote.url, TEAM_MCP_URL);
   // VS Code installs `remotes[0]` as listed and asks the person for every
   // header it describes, so a described Authorization header stops at "paste
   // your token" and the OAuth sign-in never starts.
@@ -48,7 +49,8 @@ test("server.json: the stdio bridge is listed as the npm package", () => {
   assert.equal(npm.length, 1, "exactly one npm package entry");
   const [p] = npm;
   assert.equal(p.transport?.type, "stdio");
-  assert.deepEqual(p.packageArguments, [{ type: "positional", value: "mcp" }]);
+  // The bridge without a saved address would use the bare /mcp, so the listing asks for the team tools.
+  assert.deepEqual(p.packageArguments, [{ type: "positional", value: "mcp" }, { type: "named", name: "--profile", value: "team" }]);
   const env = (p.environmentVariables ?? []).find((e) => e.name === "VALORBRAIN_MCP_TOKEN");
   assert.ok(env, "VALORBRAIN_MCP_TOKEN is described");
   assert.equal(env.isSecret, true);

@@ -21,7 +21,7 @@ import { runMcpProxy } from "../lib/mcp-proxy.js";
 import { parseArgv, describeSurface } from "../lib/args.js";
 import { CliError, EXIT } from "../lib/errors.js";
 import { formatJson, printJson } from "../lib/output.js";
-import { DEFAULT_REST_URL, DEFAULT_MCP_URL } from "../lib/config.js";
+import { DEFAULT_REST_URL, DEFAULT_MCP_URL, TEAM_MCP_URL } from "../lib/config.js";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const version = require("../package.json").version;
@@ -81,6 +81,7 @@ function helpJson() {
     config: "~/.valorbrain/config.json",
     default_rest_base_url: DEFAULT_REST_URL,
     default_mcp_url: DEFAULT_MCP_URL,
+    new_account_mcp_url: TEAM_MCP_URL,
     connect_doc: "https://valorbrain.com.br/connect.md",
     credentials: [
       { prefix: "vb_agent_", config_field: "api_key", env: "VALORBRAIN_API_KEY", flag: "--api-key", accepted_on: "REST (default_rest_base_url)" },

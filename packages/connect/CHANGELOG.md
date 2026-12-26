@@ -1,5 +1,28 @@
 # Changelog — @valorbrain/connect
 
+## 0.17.0 — 2026-12-26
+
+- **Instalação nova usa as 15 ferramentas do `/mcp?profile=team`.** Com as 36 do
+  `/mcp` e as instruções delas, o Sonnet 5.5 deixou de usar as skills do próprio
+  cliente (0 de 15 execuções; 13 de 15 com o perfil team). Num harness sem a
+  entrada `valorbrain`, o connect pede ao engine o manifesto `profile=team`: o MCP
+  aponta para esse endereço e o bloco de instruções cita só as ferramentas dele.
+  Quem já tem a entrada fica no endereço dela em re-run, `--relogin`, `--mcp-only`
+  e upgrade. O self-heal desta versão pede o manifesto do perfil da entrada; até o
+  engine fixar a 0.17 nos hooks, o heal é da 0.16.2, que não troca nada (hooks e
+  plugin iguais nos dois perfis, instruções só com mudança de versão do contrato).
+  `--profile full` grava (ou troca para) o `/mcp` completo; `--profile team`
+  volta. `--status` mostra o perfil. O Hermes fica no `/mcp`. Um engine que ainda
+  não conhece o perfil responde o manifesto completo, e o connect instala esse.
+- **Configuração ilegível não vira instalação nova.** Um arquivo que existe mas
+  não é JSON (ou YAML) válido, como um `opencode.json` com comentário, fica com as
+  instruções completas, e o connect diz qual arquivo não leu e como escolher com
+  `--profile`. `--status` mostra "tools unknown".
+- **O checkpoint de reserva** (engine sem `/api/v1/hooks/cue`) manda a lição para
+  `memory_store` type="lesson" e cita `memory_used` só como "se você tiver".
+- `--api` e as credenciais aceitam o endereço do MCP com `?profile=team`: a query
+  sai antes de virar a base da API.
+
 ## 0.16.4 — 2026-12-25
 
 - **`--relogin` sempre abre o login da pessoa.** Com `VALORBRAIN_MCP_TOKEN` (ou
