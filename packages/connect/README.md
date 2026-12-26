@@ -10,6 +10,7 @@ npx -y @valorbrain/connect@latest --harness kiro             # um harness
 npx -y @valorbrain/connect@latest --token vbm_xxx            # com um token que você já tem (sem navegador)
 npx -y @valorbrain/connect@latest --token vbm_xxx --dry-run  # mostra o plano
 npx -y @valorbrain/connect@latest --harness codex --mcp-only # só MCP + instruções, sem hooks
+npx -y @valorbrain/connect@latest --harness codex --profile full  # todas as ferramentas (o padrão novo são 15)
 npx -y @valorbrain/connect@latest --status                   # o que está instalado (e o modo)
 npx -y @valorbrain/connect@latest --token vbm_xxx --remove   # desfaz
 npx -y @valorbrain/connect@latest --harness codex --prompt off       # não envia o prompt (só muda a escolha)
@@ -67,6 +68,29 @@ Engine próprio (self-hosted): gere a chave do engine
 no engine) e confie nela aqui com
 `VALORBRAIN_MANIFEST_PUBLIC_KEYS=<chave pública em base64>` (várias, separadas
 por vírgula). Não há como desligar a verificação.
+
+## Quais ferramentas: `--profile team|full` (0.17)
+
+Instalação nova (o harness ainda não tem a entrada `valorbrain`) aponta o MCP
+para `/mcp?profile=team`: as 15 ferramentas do dia a dia (contexto, busca,
+fatos, gravar, tarefas, o time). Com as 36 do `/mcp` e as instruções delas, o
+Sonnet 5.5 deixou de usar as skills do próprio cliente (0 de 15 execuções;
+13 de 15 com o perfil team). O bloco de instruções que vai junto cita só as
+ferramentas desse endereço; os hooks são os mesmos.
+
+- Quem já tem a entrada continua no endereço dela: re-run, `--relogin`,
+  `--mcp-only`, upgrade e o self-heal pedem ao engine o manifesto do perfil que
+  está no disco. O heal nunca mexe na entrada; só deixa as instruções do mesmo
+  perfil que ela.
+- `--profile full` grava (ou troca para) o `/mcp` com o contrato completo;
+  `--profile team` volta. Outro valor sai com código 2.
+- `--status` mostra o perfil na linha do MCP (`team: 15 tools` / `full: every
+  tool`); `--remove` tira a entrada e as instruções dos dois.
+- O Hermes fica sempre no `/mcp`: o plugin de memória dele cita ferramentas que
+  o perfil team não lista.
+- Engine anterior ao perfil (sem `profile=team` em `/setup/artifacts`) responde
+  o manifesto completo; o connect instala esse e diz que o engine só serve o
+  conjunto completo.
 
 ## Só MCP, sem hooks (0.9)
 

@@ -69,7 +69,7 @@ const TRANSCRIPT_HARNESSES = new Set(["hermes", "omp", ...STOP_TRANSCRIPT_HARNES
 export const isPerTurn = (artifact) => artifact?.kind === "hooks";
 
 export function parseArgs(argv) {
-  const out = { harnesses: [], dryRun: false, remove: false, status: false, mcpOnly: false, api: null, app: null, token: null, noBackup: false, noBrowser: false, relogin: false, scope: null, kiroEngine: "v3", force: false, project: null, privacy: {}, unknown: [] };
+  const out = { harnesses: [], dryRun: false, remove: false, status: false, mcpOnly: false, api: null, app: null, token: null, noBackup: false, noBrowser: false, relogin: false, scope: null, kiroEngine: "v3", profile: null, force: false, project: null, privacy: {}, unknown: [] };
   const onOff = (v) => (v === "on" ? true : v === "off" ? false : v);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -97,6 +97,8 @@ export function parseArgs(argv) {
     else if (a === "--relogin") out.relogin = true;
     else if (a === "--scope") out.scope = argv[++i];
     else if (a.startsWith("--scope=")) out.scope = a.slice(8);
+    else if (a === "--profile") out.profile = argv[++i] ?? "";
+    else if (a.startsWith("--profile=")) out.profile = a.slice(10);
     else if (a === "--kiro-engine") out.kiroEngine = argv[++i];
     else if (a.startsWith("--kiro-engine=")) out.kiroEngine = a.slice(14);
     else if (a === "--token") out.token = argv[++i];
@@ -152,6 +154,15 @@ Options
                     this computer, else ${DEFAULT_API})
   --scope what      where harness-local files go: "user" ($HOME, the default)
                     or "workspace" (this project).
+  --profile p       which ValorBrain tools the agent gets. "team": the 15 of
+                    /mcp?profile=team (context, search, facts, saving, tasks,
+                    the team), with a rules block that names only those; what a
+                    new install writes, as a large tool list makes agents skip
+                    your own skills. "full": all of /mcp, with the full
+                    contract. An agent already wired keeps its address on
+                    every re-run, --relogin and upgrade; this flag switches
+                    it. Hermes always gets the full set (its memory plugin
+                    uses it).
   --kiro-engine e   which kiro engine your sessions run. "v3" (default —
                     kiro-cli --v3, and the default of Kiro CLI 3.0): hooks as
                     the standalone file ~/.kiro/hooks/valorbrain.json, firing
@@ -455,7 +466,66 @@ export function repairInstalledTomlMcp(home) {
 
 // ── plan / apply ────────────────────────────────────────────────────────────
 
-export async function fetchManifest(api, harness, { launcher = false } = {}) {
+// ── MCP profile (FB-0605) ───────────────────────────────────────────────────
+//
+// A new install points the MCP entry at /mcp?profile=team: 15 tools instead of
+// 36 (with all of them and any server instructions, Sonnet 5.5 stopped using
+// the person's own skills). An entry already on disk keeps its address — the
+// manifest asked for is the one matching it — and --profile switches it.
+
+/** `team` for a ValorBrain MCP URL on ?profile=team, else `full` (the bare /mcp, a self-hosted command). */
+export function mcpUrlProfile(url) {
+  try {
+    return new URL(String(url)).searchParams.get("profile") === "team" ? "team" : "full";
+  } catch {
+    return "full";
+  }
+}
+
+/** The URL of our entry in one MCP config file; `""` for an entry with no URL (stdio), null for none. */
+export function mcpEntryUrl(path, raw) {
+  if (!raw || !raw.trim()) return null;
+  if (path.endsWith(".toml")) {
+    const table = tomlTableRange(raw, "[mcp_servers.valorbrain]");
+    if (!table) return null;
+    const line = table.lines.slice(table.start + 1, table.end).find((l) => /^\s*url\s*=/.test(l));
+    return line ? (/=\s*["']([^"']*)["']/.exec(line)?.[1] ?? "") : "";
+  }
+  let entry;
+  if (/\.ya?ml$/.test(path)) {
+    // A versioned copy has no `yaml` module: the first url under a `valorbrain:` key.
+    if (!parseDocument) {
+      const m = /^\s+valorbrain:[ \t]*\n((?:[ \t]+.*\n?)*)/m.exec(raw);
+      return m ? (/^\s+url:\s*["']?([^\s"']+)/m.exec(m[1])?.[1] ?? "") : null;
+    }
+    try { entry = parseDocument(raw).toJS()?.mcp_servers?.valorbrain; } catch { return null; }
+  } else {
+    let cfg;
+    try { cfg = JSON.parse(raw); } catch { return null; }
+    entry = cfg?.mcpServers?.valorbrain ?? cfg?.mcp?.valorbrain ?? cfg?.servers?.valorbrain;
+  }
+  if (!entry || typeof entry !== "object") return null;
+  return String(entry.url ?? entry.httpUrl ?? entry.serverUrl ?? "");
+}
+
+/**
+ * The profile of the ValorBrain MCP entry this manifest writes, as it is on
+ * disk: `team`, `full`, or null when the harness has no such entry yet (a new
+ * install). Unreadable files count as no entry.
+ */
+export function installedMcpProfile(manifest, home, cwd = process.cwd()) {
+  for (const artifact of manifest?.artifacts || []) {
+    if (artifact.kind !== "mcp") continue;
+    const { path } = manifestTarget(artifact.path, home, cwd);
+    if (!path || !existsSync(path)) continue;
+    let url;
+    try { url = mcpEntryUrl(path, readFileSync(path, "utf-8")); } catch { continue; }
+    if (url !== null) return mcpUrlProfile(url);
+  }
+  return null;
+}
+
+export async function fetchManifest(api, harness, { launcher = false, profile = "full" } = {}) {
   // `hooks=2`: this client speaks hook protocol v2 (ADR-058). An engine that
   // predates it ignores the parameter and answers the v1 manifest, which this
   // client still serves (legacy names, `--token=` on the command line).
@@ -465,7 +535,9 @@ export async function fetchManifest(api, harness, { launcher = false } = {}) {
   // the npx manifest.
   // `subagent=1` (FB-0427): this client serves `hook subagent-start`, so the engine may add the SubagentStart hook
   // of Claude Code and Codex to the manifest. An engine that predates it ignores the parameter.
-  const url = `${api.replace(/\/$/, "")}/setup/artifacts?agent=${encodeURIComponent(harness)}&hooks=${HOOK_PROTOCOL}${launcher ? "&client=launcher" : ""}&subagent=1`;
+  // `profile=team` (FB-0605): the MCP entry on /mcp?profile=team, rules naming only its tools. An engine that
+  // predates it answers the full manifest, which is installed as it is (mcp_url says which one came).
+  const url = `${api.replace(/\/$/, "")}/setup/artifacts?agent=${encodeURIComponent(harness)}&hooks=${HOOK_PROTOCOL}${launcher ? "&client=launcher" : ""}&subagent=1${profile === "team" ? "&profile=team" : ""}`;
   const retryDelays = [250, 750];
   let res;
   for (let attempt = 0; ; attempt++) {
@@ -1409,7 +1481,8 @@ function isMcpToken(value) {
  * belongs to another engine, possibly another tenant.
  */
 export function resolveInstallApi({ flag, env = {}, home, harness, token }) {
-  const norm = (u) => String(u).trim().replace(/\/+$/, "").replace(/\/mcp$/, "");
+  // The MCP address pasted as --api (`/mcp?profile=team` too) still names the engine.
+  const norm = (u) => String(u).trim().replace(/[?#].*$/, "").replace(/\/+$/, "").replace(/\/mcp$/, "");
   if (flag) return { api: norm(flag), from: "--api" };
   if (env.VALORBRAIN_API_URL) return { api: norm(env.VALORBRAIN_API_URL), from: "VALORBRAIN_API_URL" };
   if (token) {
@@ -1643,6 +1716,8 @@ export function statusFor(manifest, home) {
       // maybe a stale `env` subtable) — codex 0.160 refuses the whole file,
       // grok never authenticates. Drift until the heal or the installer repairs it.
       const legacyAuth = path.endsWith(".toml") && repairTomlMcp(body, String(manifest.harness || "")) !== body;
+      const url = mcpEntryUrl(path, body);
+      const tools = url === null ? "" : mcpUrlProfile(url) === "team" ? " (team: 15 tools)" : " (full: every tool)";
       rows.push({
         kind: "mcp",
         state: !ok ? "missing" : legacyAuth ? "drift" : tokenSet ? "ok" : "drift",
@@ -1650,7 +1725,7 @@ export function statusFor(manifest, home) {
           ? "not registered"
           : legacyAuth
             ? `hosted auth in the old shape (\`bearer_token\` / \`env\`) this harness cannot use — the next heal repairs it, or run: npx -y @valorbrain/connect --harness ${manifest.harness}`
-            : tokenSet ? "registered" : "registered but token is still the placeholder",
+            : tokenSet ? `registered${tools}` : "registered but token is still the placeholder",
       });
     } else if (artifact.kind === "hooks") {
       const ours = body.includes("@valorbrain/connect") || body.includes("valorbrain-connect") || hookClientVersions(body).length > 0 || launcherReferenced(body);
@@ -1847,6 +1922,10 @@ async function main() {
     console.error(`--scope must be one of: ${[...SCOPES].join(", ")}`);
     return 2;
   }
+  if (args.profile != null && args.profile !== "team" && args.profile !== "full") {
+    console.error(`--profile takes team or full (got "${args.profile}")`);
+    return 2;
+  }
   if (args.kiroEngine !== "v3" && args.kiroEngine !== "legacy") {
     console.error(`--kiro-engine must be "v3" or "legacy"`);
     return 2;
@@ -1972,11 +2051,11 @@ async function main() {
   // Installs and --status ask for the launcher manifest (it names the pin);
   // --remove and --mcp-only read the npx one (they only need the artifact paths).
   const wantLauncher = !args.remove && !args.mcpOnly && launcherWanted(process.env);
-  const loadManifest = (harness, local = wantLauncher) => {
+  const loadManifest = (harness, local = wantLauncher, profile = "full") => {
     const api = apiFor(harness);
-    const key = `${api}|${harness}|${local}`;
+    const key = `${api}|${harness}|${local}|${profile}`;
     if (!manifestCache.has(key)) {
-      const pending = fetchManifest(api, harness, { launcher: local });
+      const pending = fetchManifest(api, harness, { launcher: local, profile });
       pending.catch(() => {}); // awaited by the caller; never an unhandled rejection
       manifestCache.set(key, pending);
     }
@@ -2093,8 +2172,19 @@ async function main() {
       continue;
     }
     let manifest;
+    // The profile this install writes: --profile, else the one of the entry on
+    // disk, else (a new install) team. --status and --remove read the same
+    // paths in either manifest, so they never fetch a second one.
+    let onDisk = null;
+    let profile = args.profile ?? "team";
     try {
-      manifest = scopedManifest(await loadManifest(harness), { harness, scope: args.scope, home, kiroEngine: args.kiroEngine });
+      manifest = scopedManifest(await loadManifest(harness, wantLauncher, profile), { harness, scope: args.scope, home, kiroEngine: args.kiroEngine });
+      onDisk = installedMcpProfile(manifest, home);
+      const keep = !args.status && !args.remove && !args.profile ? onDisk : null;
+      if (keep && keep !== profile) {
+        profile = keep;
+        manifest = scopedManifest(await loadManifest(harness, wantLauncher, profile), { harness, scope: args.scope, home, kiroEngine: args.kiroEngine });
+      }
     } catch (err) {
       console.error(`${C.red}✗${C.off} ${harness}: ${err.message}`);
       failed++;
@@ -2105,6 +2195,16 @@ async function main() {
     {
       const r = installApi(harness);
       console.log(`  ${C.dim}engine ${r.api} (${r.from})${C.off}`);
+    }
+    if (!args.remove && !args.status) {
+      // What came is what is written: an engine that predates profiles answers the full manifest.
+      const served = mcpUrlProfile(manifest.mcp_url);
+      const why = served !== profile
+        ? `this engine serves only the full set${harness === "hermes" ? " to Hermes, whose memory plugin uses it" : ""}`
+        : args.profile && onDisk && onDisk !== served ? `switched from ${onDisk}`
+        : onDisk ? "kept from the entry already there"
+        : "new install";
+      console.log(`  ${C.dim}tools ${served === "team" ? "team (15 tools of /mcp?profile=team)" : "full (every tool of /mcp)"} — ${why}; --profile ${served === "team" ? "full" : "team"} switches${C.off}`);
     }
 
     if (args.status) {
@@ -2196,7 +2296,7 @@ async function main() {
         console.log(`  ${C.green}${args.dryRun ? "→" : "✓"}${C.off} hook launcher → ${r.version} ${C.dim}${launcher.replace(home, "~")} (updates never touch the files below again)${C.off}`);
       } else {
         try {
-          manifest = scopedManifest(await loadManifest(harness, false), { harness, scope: args.scope, home, kiroEngine: args.kiroEngine });
+          manifest = scopedManifest(await loadManifest(harness, false, profile), { harness, scope: args.scope, home, kiroEngine: args.kiroEngine });
         } catch (err) {
           console.error(`${C.red}✗${C.off} ${harness}: ${err.message}`);
           failed++;
@@ -2534,6 +2634,10 @@ async function maybeSelfHeal(api, token, harness, home, credsSource = null, engi
     const kiroSecondLoaderRisk = id === "kiro" && kiroMode === "v3" &&
       (homeAgentOurs.length > 0 || (!homeIsCwd && kiroProjectHasOurHooks(process.cwd())));
     let manifest = scopedManifest(await fetchManifest(api, id, { launcher: wantLauncher }), { harness: id, scope: null, home, kiroEngine: kiroMode });
+    // The rules follow the MCP entry the person has (FB-0605): beside a team
+    // entry, the team rules. The heal never writes the entry itself.
+    const profile = installedMcpProfile(manifest, home) === "team" ? "team" : "full";
+    if (profile === "team") manifest = scopedManifest(await fetchManifest(api, id, { launcher: wantLauncher, profile }), { harness: id, scope: null, home, kiroEngine: kiroMode });
     // Scope guard (contract C): an update that would collect more by default
     // than this person consented to is held — nothing installed, no file
     // touched — until they run the installer. One log line per held scope.
@@ -2574,7 +2678,7 @@ async function maybeSelfHeal(api, token, harness, home, credsSource = null, engi
         }
         launcher = existsSync(join(clientRoot(home), "launcher.mjs")) && readCurrent(home) ? launcherPath(home) : null;
       }
-      if (!launcher) manifest = scopedManifest(await fetchManifest(api, id), { harness: id, scope: null, home, kiroEngine: kiroMode });
+      if (!launcher) manifest = scopedManifest(await fetchManifest(api, id, { profile }), { harness: id, scope: null, home, kiroEngine: kiroMode });
     }
     const installed = installedContractVersion(manifest, home);
     const expected = String(manifest?.contract_version || "");

@@ -48,7 +48,7 @@ import { dirname, isAbsolute, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** This package's version. Also its directory name under ~/.valorbrain/bin/connect/. */
-export const CLIENT_VERSION = '0.16.4';
+export const CLIENT_VERSION = '0.17.0';
 
 export const HOOK_PROTOCOL = 2;
 export const DEFAULT_API = 'https://valorbrain-api.valor.digital';
@@ -109,7 +109,8 @@ export function canonicalHarness(name) {
     const n = str(name).toLowerCase();
     return HARNESS_ALIASES[n] ?? n;
 }
-const normalizeApi = (url) => str(url).replace(/\/+$/, '').replace(/\/mcp$/, '');
+// The MCP address (`/mcp?profile=team` too) names the same engine as the REST base.
+const normalizeApi = (url) => str(url).replace(/[?#].*$/, '').replace(/\/+$/, '').replace(/\/mcp$/, '');
 
 function readCredsFile(home) {
     // A pre-0.5.0 file ({version:1, api_url, token}, single credential) was only
