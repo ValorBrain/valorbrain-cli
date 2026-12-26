@@ -109,6 +109,21 @@ It is the game of telephone, played in temporary copies of your repository with 
 account here, and nothing is sent to us. If the message gets lost, it plays again with one line in `AGENTS.md` and
 shows you the difference. [How it works and what it touches](https://github.com/ValorBrain/agent-telephone).
 
+## Do your projects mix?
+
+```bash
+npx @valorbrain/cli crosstalk ~/clients
+```
+
+It shows what reaches one project from another in Claude Code, on your computer: folders that share one memory, because
+their names collide (`acme/api` and `acme-api` do), your claude.ai connectors, servers added for every project, a
+`CLAUDE.md` or `AGENTS.md` above them, and the files of the project next door. It only reads, and nothing is sent anywhere.
+
+`--fix` adds the settings that keep the projects apart to each one's `.claude/settings.local.json`, keeps what is there,
+and has Git ignore the file. `--fix --dry-run` shows the changes first, and `--only memory`, `connectors` or `files` makes
+just that one.
+Tested on Claude Code 2.1.358. [What crosses, and why](https://valorbrain.si/blog/claude-code-for-agencies-keep-clients-apart/).
+
 ## Commands
 
 | Command | What it does |
@@ -125,6 +140,7 @@ shows you the difference. [How it works and what it touches](https://github.com/
 | `list` | Lists collections |
 | `status` | Local config + remote health |
 | `telephone [claude\|codex] [claude\|codex]` | A game that needs no account: tells one agent a decision and shows whether the next one knows it. See [Do your agents pass decisions on?](#do-your-agents-pass-decisions-on) |
+| `crosstalk [folder] [--fix [--only memory\|connectors\|files] [--dry-run]]` | Needs no account: what reaches one project from another in Claude Code, and the settings that stop it. See [Do your projects mix?](#do-your-projects-mix) |
 | `mcp [--token vbm_…]` | Bridges stdio MCP clients to the hosted MCP server (uses the saved `mcp_token`) |
 | `help --json` | The whole surface, machine-readable — generated from the same spec the parser enforces |
 
