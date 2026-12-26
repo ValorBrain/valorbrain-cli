@@ -545,8 +545,9 @@ export function renderSilentStop(dialect) {
 }
 
 /**
- * Same text as the engine's `renderCheckpointCue` v1 — used only when the
- * engine predates the cue endpoint. Keep the two in step.
+ * The engine's `renderCheckpointCue` v1, used only when the engine predates
+ * the cue endpoint. The hooks are the same beside /mcp?profile=team (FB-0605),
+ * so a tool that address does not list is named only as "if you have" it.
  */
 export function fallbackCue(toolPrefix = '') {
     const t = (name) => `\`${toolPrefix}${name}\``;
@@ -554,9 +555,9 @@ export function fallbackCue(toolPrefix = '') {
         'ValorBrain memory checkpoint v1 (automatic, at most once every few turns; not an error).',
         "Before you finish, take one short step: review the work since the last checkpoint and record only what a future session (yours or a teammate's) would need.",
         `- a decision (what was chosen, why, what was rejected) → ${t('memory_store')} type="decision"`,
-        `- a root cause → type="problem"; a reusable takeaway → type="lesson" or ${t('record_lesson')}`,
+        `- a root cause → type="problem"; a reusable takeaway → type="lesson"`,
         `- progress on long work → ${t('task_state')} action="progress"; work someone else must pick up → ${t('team_handoff')}`,
-        `- memories you actually relied on → ${t('memory_used')} with their docids and a one-line note`,
+        `- if you have ${t('memory_used')}: memories you actually relied on → it, with their docids and a one-line note`,
         'One call per durable item. Skip what is already stored, trivial, or secret (credentials belong in the vault, never in memory).',
         'If nothing qualifies, call nothing. Then end your turn with one line, e.g. "checkpoint: 2 saved" or "checkpoint: nothing durable". Do not resume the previous task.',
     ].join('\n');

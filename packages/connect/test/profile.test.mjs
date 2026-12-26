@@ -14,6 +14,7 @@ import { SIGNED_ENV, signedManifestHeaders } from './signed-stub.mjs';
 
 process.env.VALORBRAIN_CONNECT_NO_MAIN = '1';
 const { installedMcpProfile, mcpEntryUrl, mcpUrlProfile } = await import('../index.mjs');
+const { fallbackCue } = await import('../hook.mjs');
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'index.mjs');
 const homes = [];
@@ -208,6 +209,35 @@ test('an engine that predates profiles answers the full manifest, which is insta
     }
 });
 
+test('a config that exists but cannot be parsed is an install of unknown address: full rules, and it says so', async () => {
+    const { server, state, url } = await stub();
+    const h = home();
+    try {
+        // A comment, as OpenCode and others accept in their JSON: the entry inside may well be on /mcp.
+        const raw = `// my servers\n${JSON.stringify({ mcpServers: { valorbrain: { type: 'http', url: FULL, headers: { Authorization: 'Bearer vbm_test' } } } }, null, 2)}\n`;
+        writeFileSync(join(h, '.claude.json'), raw);
+        writeFileSync(join(h, '.claude', 'CLAUDE.md'), block(9, false));
+        const r = await install(h, url);
+        assert.match(r.stdout, /tools full \(every tool of \/mcp\) — the address on disk could not be read/);
+        assert.match(r.stdout, /\.claude\.json is not valid JSON .*cannot be read, so the full instructions were kept.*--profile team \(or full\)/);
+        assert.doesNotMatch(rules(h), /profile: team/);
+        assert.match(rules(h), /memory_used/);
+        assert.equal(readFileSync(join(h, '.claude.json'), 'utf-8'), raw); // never overwritten
+        assert.deepEqual(state.asked, ['team', null]); // the full manifest is the one installed
+
+        const status = await cli(h, url, ['--status', '--harness', 'claude-code']);
+        assert.match(status.stdout, /tools unknown: the file cannot be parsed/);
+    } finally {
+        server.close();
+    }
+});
+
+test('the client fallback checkpoint names memory_used only as conditional and record_lesson not at all', () => {
+    const cue = fallbackCue('mcp__valorbrain__');
+    assert.doesNotMatch(cue, /record_lesson/);
+    for (const line of cue.split('\n').filter((l) => l.includes('memory_used'))) assert.match(line, /if you have/);
+});
+
 test('the entry URL is read from every config shape connect writes', () => {
     assert.equal(mcpUrlProfile(TEAM), 'team');
     assert.equal(mcpUrlProfile(FULL), 'full');
@@ -220,10 +250,13 @@ test('the entry URL is read from every config shape connect writes', () => {
     assert.equal(mcpEntryUrl('/h/.codex/config.toml', `[mcp_servers.other]\nurl = "${FULL}"\n\n[mcp_servers.valorbrain]\nurl = "${TEAM}"\nhttp_headers = { "Authorization" = "Bearer vbm_x" }\n`), TEAM);
     assert.equal(mcpEntryUrl('/h/.codex/config.toml', `[mcp_servers.other]\nurl = "${TEAM}"\n`), null);
     assert.equal(mcpEntryUrl('/h/.hermes/config.yaml', `mcp_servers:\n  valorbrain:\n    url: ${FULL}\n    timeout: 180\n`), FULL);
+    assert.throws(() => mcpEntryUrl('/h/.claude.json', '{ "mcpServers": { , } }'), /not valid JSON/);
 
     const h = home();
     const m = manifest(9, false);
-    assert.equal(installedMcpProfile(m, h, h), null);
+    assert.deepEqual(installedMcpProfile(m, h, h), { profile: null });
     writeFileSync(join(h, '.claude.json'), JSON.stringify({ mcpServers: { valorbrain: { url: TEAM } } }));
-    assert.equal(installedMcpProfile(m, h, h), 'team');
+    assert.deepEqual(installedMcpProfile(m, h, h), { profile: 'team' });
+    writeFileSync(join(h, '.claude.json'), '{ trailing, }');
+    assert.equal(installedMcpProfile(m, h, h).profile, 'unknown');
 });

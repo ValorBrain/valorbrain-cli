@@ -76,12 +76,26 @@ para `/mcp?profile=team`: as 15 ferramentas do dia a dia (contexto, busca,
 fatos, gravar, tarefas, o time). Com as 36 do `/mcp` e as instruções delas, o
 Sonnet 5.5 deixou de usar as skills do próprio cliente (0 de 15 execuções;
 13 de 15 com o perfil team). O bloco de instruções que vai junto cita só as
-ferramentas desse endereço; os hooks são os mesmos.
+ferramentas desse endereço. Os hooks são os mesmos nos dois endereços, e o que
+eles entregam só cita ferramentas que os dois têm (`memory_used` aparece como
+"se você tiver").
 
 - Quem já tem a entrada continua no endereço dela: re-run, `--relogin`,
-  `--mcp-only`, upgrade e o self-heal pedem ao engine o manifesto do perfil que
-  está no disco. O heal nunca mexe na entrada; só deixa as instruções do mesmo
-  perfil que ela.
+  `--mcp-only` e upgrade pedem ao engine o manifesto do perfil que está no
+  disco. O self-heal nunca mexe na entrada.
+- O self-heal roda a versão que o engine fixou para os hooks. Uma 0.17 ou mais
+  nova pede o manifesto do perfil da entrada. Até o engine fixar a 0.17, quem
+  roda é a 0.16.2, que pede o manifesto sem perfil; como hooks e plugin são os
+  mesmos nos dois perfis e as instruções só são regravadas quando a versão do
+  contrato muda, ela não troca nada nesse intervalo. (Se o contrato mudasse de
+  versão antes, ela regravaria as instruções com o texto completo; por isso o
+  engine fixa a 0.17 antes de mudar o contrato.)
+- Arquivo de configuração que existe mas não dá para ler (JSON com comentário,
+  por exemplo) conta como instalação existente de endereço desconhecido: o
+  connect grava as instruções completas, que servem aos dois endereços, diz
+  qual arquivo não leu e que `--profile team` (ou `full`) escolhe. O connect
+  não traz leitor de JSONC: o mesmo arquivo já era recusado na hora de gravar a
+  entrada MCP.
 - `--profile full` grava (ou troca para) o `/mcp` com o contrato completo;
   `--profile team` volta. Outro valor sai com código 2.
 - `--status` mostra o perfil na linha do MCP (`team: 15 tools` / `full: every

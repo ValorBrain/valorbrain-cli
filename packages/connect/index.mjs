@@ -482,7 +482,11 @@ export function mcpUrlProfile(url) {
   }
 }
 
-/** The URL of our entry in one MCP config file; `""` for an entry with no URL (stdio), null for none. */
+/**
+ * The URL of our entry in one MCP config file; `""` for an entry with no URL
+ * (stdio), null for none. Throws when the file cannot be parsed: then nobody
+ * knows whether there is an entry, which is not the same as a new install.
+ */
 export function mcpEntryUrl(path, raw) {
   if (!raw || !raw.trim()) return null;
   if (path.endsWith(".toml")) {
@@ -498,10 +502,13 @@ export function mcpEntryUrl(path, raw) {
       const m = /^\s+valorbrain:[ \t]*\n((?:[ \t]+.*\n?)*)/m.exec(raw);
       return m ? (/^\s+url:\s*["']?([^\s"']+)/m.exec(m[1])?.[1] ?? "") : null;
     }
-    try { entry = parseDocument(raw).toJS()?.mcp_servers?.valorbrain; } catch { return null; }
+    const doc = parseDocument(raw);
+    if (doc.errors?.length) throw new Error(`not valid YAML (${doc.errors[0].message.split("\n")[0]})`);
+    entry = doc.toJS()?.mcp_servers?.valorbrain;
   } else {
+    // JSON only: no JSONC parser ships with connect, and the merge refuses a file it cannot parse anyway.
     let cfg;
-    try { cfg = JSON.parse(raw); } catch { return null; }
+    try { cfg = JSON.parse(raw); } catch (err) { throw new Error(`not valid JSON (${err.message})`); }
     entry = cfg?.mcpServers?.valorbrain ?? cfg?.mcp?.valorbrain ?? cfg?.servers?.valorbrain;
   }
   if (!entry || typeof entry !== "object") return null;
@@ -509,9 +516,11 @@ export function mcpEntryUrl(path, raw) {
 }
 
 /**
- * The profile of the ValorBrain MCP entry this manifest writes, as it is on
- * disk: `team`, `full`, or null when the harness has no such entry yet (a new
- * install). Unreadable files count as no entry.
+ * The ValorBrain MCP entry this manifest writes, as it is on disk:
+ * `{ profile: "team" | "full" }`, `{ profile: null }` when the harness has no
+ * such entry yet (a new install), or `{ profile: "unknown", path, reason }`
+ * when a config file exists but cannot be read — an install whose address
+ * nobody can tell, never a new one.
  */
 export function installedMcpProfile(manifest, home, cwd = process.cwd()) {
   for (const artifact of manifest?.artifacts || []) {
@@ -519,10 +528,14 @@ export function installedMcpProfile(manifest, home, cwd = process.cwd()) {
     const { path } = manifestTarget(artifact.path, home, cwd);
     if (!path || !existsSync(path)) continue;
     let url;
-    try { url = mcpEntryUrl(path, readFileSync(path, "utf-8")); } catch { continue; }
-    if (url !== null) return mcpUrlProfile(url);
+    try {
+      url = mcpEntryUrl(path, readFileSync(path, "utf-8"));
+    } catch (err) {
+      return { profile: "unknown", path, reason: err.message };
+    }
+    if (url !== null) return { profile: mcpUrlProfile(url) };
   }
-  return null;
+  return { profile: null };
 }
 
 export async function fetchManifest(api, harness, { launcher = false, profile = "full" } = {}) {
@@ -1716,8 +1729,9 @@ export function statusFor(manifest, home) {
       // maybe a stale `env` subtable) — codex 0.160 refuses the whole file,
       // grok never authenticates. Drift until the heal or the installer repairs it.
       const legacyAuth = path.endsWith(".toml") && repairTomlMcp(body, String(manifest.harness || "")) !== body;
-      const url = mcpEntryUrl(path, body);
-      const tools = url === null ? "" : mcpUrlProfile(url) === "team" ? " (team: 15 tools)" : " (full: every tool)";
+      let url;
+      try { url = mcpEntryUrl(path, body); } catch { url = undefined; }
+      const tools = url === undefined ? " (tools unknown: the file cannot be parsed)" : url === null ? "" : mcpUrlProfile(url) === "team" ? " (team: 15 tools)" : " (full: every tool)";
       rows.push({
         kind: "mcp",
         state: !ok ? "missing" : legacyAuth ? "drift" : tokenSet ? "ok" : "drift",
@@ -2176,10 +2190,15 @@ async function main() {
     // disk, else (a new install) team. --status and --remove read the same
     // paths in either manifest, so they never fetch a second one.
     let onDisk = null;
+    let unreadable = null;
     let profile = args.profile ?? "team";
     try {
       manifest = scopedManifest(await loadManifest(harness, wantLauncher, profile), { harness, scope: args.scope, home, kiroEngine: args.kiroEngine });
-      onDisk = installedMcpProfile(manifest, home);
+      const found = installedMcpProfile(manifest, home);
+      // A config that exists but cannot be parsed may hold an entry on /mcp:
+      // keep the full instructions, which fit either address.
+      if (found.profile === "unknown") unreadable = found;
+      onDisk = found.profile === "unknown" ? "full" : found.profile;
       const keep = !args.status && !args.remove && !args.profile ? onDisk : null;
       if (keep && keep !== profile) {
         profile = keep;
@@ -2201,10 +2220,15 @@ async function main() {
       const served = mcpUrlProfile(manifest.mcp_url);
       const why = served !== profile
         ? `this engine serves only the full set${harness === "hermes" ? " to Hermes, whose memory plugin uses it" : ""}`
-        : args.profile && onDisk && onDisk !== served ? `switched from ${onDisk}`
-        : onDisk ? "kept from the entry already there"
+        : unreadable && !args.profile ? "the address on disk could not be read"
+        : args.profile && onDisk && onDisk !== served && !unreadable ? `switched from ${onDisk}`
+        : onDisk && !unreadable ? "kept from the entry already there"
+        : args.profile ? "asked with --profile"
         : "new install";
       console.log(`  ${C.dim}tools ${served === "team" ? "team (15 tools of /mcp?profile=team)" : "full (every tool of /mcp)"} — ${why}; --profile ${served === "team" ? "full" : "team"} switches${C.off}`);
+      if (unreadable && !args.profile) {
+        console.log(`  ${C.yellow}!${C.off} ${unreadable.path.replace(home, "~")} is ${unreadable.reason}: the ValorBrain address in it cannot be read, so the full instructions were kept. Once the file is fixed, run again; or pass --profile team (or full) to choose.`);
+      }
     }
 
     if (args.status) {
@@ -2636,7 +2660,7 @@ async function maybeSelfHeal(api, token, harness, home, credsSource = null, engi
     let manifest = scopedManifest(await fetchManifest(api, id, { launcher: wantLauncher }), { harness: id, scope: null, home, kiroEngine: kiroMode });
     // The rules follow the MCP entry the person has (FB-0605): beside a team
     // entry, the team rules. The heal never writes the entry itself.
-    const profile = installedMcpProfile(manifest, home) === "team" ? "team" : "full";
+    const profile = installedMcpProfile(manifest, home).profile === "team" ? "team" : "full";
     if (profile === "team") manifest = scopedManifest(await fetchManifest(api, id, { launcher: wantLauncher, profile }), { harness: id, scope: null, home, kiroEngine: kiroMode });
     // Scope guard (contract C): an update that would collect more by default
     // than this person consented to is held — nothing installed, no file
