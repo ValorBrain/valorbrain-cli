@@ -19,7 +19,7 @@ import { cmdSchema, cmdDiscover } from "../lib/cmd-surface.js";
 import { runMcpProxy } from "../lib/mcp-proxy.js";
 import { parseArgv, describeSurface } from "../lib/args.js";
 import { CliError, EXIT } from "../lib/errors.js";
-import { formatJson } from "../lib/output.js";
+import { formatJson, printJson } from "../lib/output.js";
 import { DEFAULT_REST_URL, DEFAULT_MCP_URL } from "../lib/config.js";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
@@ -51,6 +51,8 @@ Commands:
   status                                     Local config + remote health
   schema <tool|cmd|feature|error>            Print compact Shape and contract for one entry
   discover [query] [--kind ...]              Search commands, MCP tools, governance flags, and error codes
+  telephone [claude|codex] [claude|codex]    Tell one agent a decision and see whether the next one knows it (no account)
+       [--say <text> --then <text>] [--to <folder>] [--memory <server>] [--yes]
   mcp [--token vbm_… | --token-file <path>]  Bridge stdio MCP clients to the hosted MCP server
                                              (default token: mcp_token from the config, or VALORBRAIN_MCP_TOKEN)
   help                                       This help (help --json: the whole surface)
@@ -114,6 +116,7 @@ async function main(argv) {
       console.log(json ? JSON.stringify({ version }) : version);
       return;
     }
+    if (parsed.command === "telephone") return await cmdTelephone(parsed, ctx);
     if (parsed.globals["--help"] || parsed.command === null || parsed.command === "help") {
       console.log(json ? formatJson(helpJson()) : HELP);
       return;
@@ -133,6 +136,19 @@ async function main(argv) {
     }
   } catch (e) {
     return report(e, json);
+  }
+}
+
+/** The game has a repository of its own, ValorBrain/agent-telephone, and lib/telephone.mjs is a copy of it. */
+async function cmdTelephone({ globals, flags, positionals }, { json }) {
+  const { play, HELP: help, Stop } = await import("../lib/telephone.mjs");
+  if (globals["--help"]) return console.log(help.trimEnd());
+  const options = Object.fromEntries(Object.entries(flags).map(([name, value]) => [name.slice(2), value]));
+  try {
+    const game = await play({ ...options, players: positionals, json });
+    if (json) printJson({ ok: true, ...game });
+  } catch (e) {
+    throw e instanceof Stop ? new CliError(e.message, { code: e.code, exit: e.exit }) : e;
   }
 }
 
