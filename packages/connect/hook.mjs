@@ -595,6 +595,9 @@ export function sessionKey(dialect, payload, env = {}) {
     return createHash('sha256').update(`${dialect}\n${where}`).digest('hex').slice(0, 24);
 }
 
+/** The prompt as the state file keeps it: enough to tell the same one again, not its text, which can carry a password. */
+const promptHash = (text) => createHash('sha256').update(str(text)).digest('hex');
+
 function freshState(now) {
     return {
         v: 1, createdAt: now, updatedAt: now,
@@ -1224,7 +1227,7 @@ export async function runHook(argv, deps = {}) {
         const antigravityFollowup = dialect === 'antigravity' && event === 'prompt' && (
             (typeof payload.invocationNum === 'number' && payload.invocationNum > 0)
             || (state.awaiting && typeof state.awaitingAt === 'number' && now - state.awaitingAt < AWAITING_TTL_MS
-                && str(payload.lastUserInput) && str(payload.lastUserInput) === str(state.lastPrompt))
+                && str(payload.lastUserInput) && promptHash(payload.lastUserInput) === state.lastPrompt)
         );
         if (antigravityFollowup) {
             await heal;
@@ -1233,7 +1236,7 @@ export async function runHook(argv, deps = {}) {
         if (event === 'prompt') {
             state.turnStartedAt = now;
             state.awaiting = false; // a new user prompt ends any pending continuation
-            if (dialect === 'antigravity') state.lastPrompt = readPrompt(payload);
+            if (dialect === 'antigravity') state.lastPrompt = promptHash(readPrompt(payload));
         } else {
             delete state.focusResume;
             delete state.focusRefs;
