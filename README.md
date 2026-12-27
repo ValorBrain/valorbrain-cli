@@ -40,7 +40,7 @@ The session that answered never saw that decision being made.
 
 ## Connect
 
-The server is `https://mcpbrain.valor.digital/mcp?profile=team` (Streamable HTTP, OAuth): the 15 tools of daily work.
+The server is `https://mcpbrain.valor.digital/mcp?profile=team` (Streamable HTTP, OAuth): the tools of daily work, and three that run all the others.
 Without `?profile=team`, `https://mcpbrain.valor.digital/mcp` serves every tool (list below). With all of
 them and their instructions, agents tend to skip the skills you wrote yourself, so a new connection starts
 with the 15; a client already connected to `/mcp` keeps it.
@@ -131,7 +131,7 @@ Tested on Claude Code 2.1.358. [What crosses, and why](https://valorbrain.si/blo
 
 | Command | What it does |
 |---|---|
-| `init --agent [--agent-caller <platform>] [--ref <tag>] [--profile team\|full] [--force]` | Creates an account with a REST key and an MCP token. `--ref` records where the signup came from (a guide, a post) as the account's origin. The MCP address saved is the team one (`?profile=team`, 15 tools); `--profile full` saves the bare `/mcp` |
+| `init --agent [--agent-caller <platform>] [--ref <tag>] [--profile team\|full] [--force]` | Creates an account with a REST key and an MCP token. `--ref` records where the signup came from (a guide, a post) as the account's origin. The MCP address saved is the team one (`?profile=team`, a short list that runs every tool); `--profile full` saves the bare `/mcp` |
 | `init --email <address> [--otp <code>] [--ref <tag>]` | Binds the account to an email via OTP — **neither credential changes**. With `--json`, the first call sends the code and the second (`--otp`) verifies it; `--ref` goes with the verify |
 | `identify <platform>` | Records which agent is calling (idempotent) |
 | `add <text>` / `--file <path>` | Stores a memory (`--collection`, `--title`, `--type decision\|observation\|problem\|milestone\|handoff\|lesson\|note`, `--sensitivity public\|internal\|private\|company_confidential`) |
@@ -299,7 +299,7 @@ yet. [What each Bot reads, and when](https://valorbrain.si/blog/grok-bot-memory/
 
 The [`.mcp.json`](./.mcp.json) at the root of this repo is the same hosted
 server in the project format Claude Code reads (`"type": "http"` is Streamable
-HTTP), with the 15 tools of daily work (`?profile=team`) instead of all of them.
+HTTP), with a short list of tools that runs all the others (`?profile=team`).
 It carries no token: the client signs in with OAuth on first use. Copy
 it into your own project to share the server with everyone who opens it.
 

@@ -1,5 +1,13 @@
 # Changelog — @valorbrain/connect
 
+## 0.17.1 — 2026-12-27
+
+- **As mensagens não dizem mais "15 tools".** O `/mcp?profile=team` lista 19 ferramentas e
+  roda todas as outras por três delas (`tool_help`, `run_read_tool`, `run_write_tool`). O
+  `--status` e a instalação dizem isso, sem número. Quem instalou antes de 27/12/2026 e roda
+  o connect de novo recebe também as regras novas, que pedem ao agente as skills do
+  repositório junto com o `memory_prepare`.
+
 ## 0.17.0 — 2026-12-26
 
 - **Instalação nova usa as 15 ferramentas do `/mcp?profile=team`.** Com as 36 do
