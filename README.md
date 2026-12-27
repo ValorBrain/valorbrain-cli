@@ -131,7 +131,7 @@ Tested on Claude Code 2.1.358. [What crosses, and why](https://valorbrain.si/blo
 
 | Command | What it does |
 |---|---|
-| `init --agent [--agent-caller <platform>] [--ref <tag>] [--profile team\|full] [--force]` | Creates an account with a REST key and an MCP token. `--ref` records where the signup came from (a guide, a post) as the account's origin. The MCP address saved is the team one (`?profile=team`, short list of `?profile=team`); `--profile full` saves the bare `/mcp` |
+| `init --agent [--agent-caller <platform>] [--ref <tag>] [--profile team\|full] [--force]` | Creates an account with a REST key and an MCP token. `--ref` records where the signup came from (a guide, a post) as the account's origin. The MCP address saved is the team one (`?profile=team`, a short list that runs every tool); `--profile full` saves the bare `/mcp` |
 | `init --email <address> [--otp <code>] [--ref <tag>]` | Binds the account to an email via OTP — **neither credential changes**. With `--json`, the first call sends the code and the second (`--otp`) verifies it; `--ref` goes with the verify |
 | `identify <platform>` | Records which agent is calling (idempotent) |
 | `add <text>` / `--file <path>` | Stores a memory (`--collection`, `--title`, `--type decision\|observation\|problem\|milestone\|handoff\|lesson\|note`, `--sensitivity public\|internal\|private\|company_confidential`) |
