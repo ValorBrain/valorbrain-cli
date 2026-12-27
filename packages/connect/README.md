@@ -98,7 +98,7 @@ eles entregam só cita ferramentas que os dois têm (`memory_used` aparece como
   entrada MCP.
 - `--profile full` grava (ou troca para) o `/mcp` com o contrato completo;
   `--profile team` volta. Outro valor sai com código 2.
-- `--status` mostra o perfil na linha do MCP (`team: 15 tools` / `full: every
+- `--status` mostra o perfil na linha do MCP (`team: short list, runs every tool` / `full: every
   tool`); `--remove` tira a entrada e as instruções dos dois.
 - O Hermes fica sempre no `/mcp`: o plugin de memória dele cita ferramentas que
   o perfil team não lista.

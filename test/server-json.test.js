@@ -26,7 +26,7 @@ test("server.json: the remote is the hosted MCP server the CLI uses", () => {
   assert.ok(Array.isArray(server.remotes) && server.remotes.length >= 1);
   const remote = server.remotes[0];
   assert.equal(remote.type, "streamable-http");
-  // What a new connection gets (FB-0605): the 15 tools of ?profile=team.
+  // What a new connection gets (FB-0605): the short list of ?profile=team.
   assert.equal(remote.url, TEAM_MCP_URL);
   // VS Code installs `remotes[0]` as listed and asks the person for every
   // header it describes, so a described Authorization header stops at "paste

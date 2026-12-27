@@ -19,7 +19,7 @@ test("README: the Add to Kiro link installs the hosted MCP server", () => {
   for (const link of links) {
     assert.equal(link.searchParams.get("name"), "valorbrain");
     const config = JSON.parse(link.searchParams.get("config"));
-    // A new connection gets the 15 tools of ?profile=team (FB-0605).
+    // A new connection gets the short list of ?profile=team (FB-0605).
     assert.equal(config.url, TEAM_MCP_URL);
     // The link must never carry a credential: OAuth happens in Kiro.
     assert.equal(config.headers, undefined);

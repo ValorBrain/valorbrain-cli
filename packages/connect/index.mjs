@@ -468,7 +468,7 @@ export function repairInstalledTomlMcp(home) {
 
 // ── MCP profile (FB-0605) ───────────────────────────────────────────────────
 //
-// A new install points the MCP entry at /mcp?profile=team: 15 tools instead of
+// A new install points the MCP entry at /mcp?profile=team: a short list instead of
 // 36 (with all of them and any server instructions, Sonnet 5.5 stopped using
 // the person's own skills). An entry already on disk keeps its address — the
 // manifest asked for is the one matching it — and --profile switches it.
@@ -1731,7 +1731,7 @@ export function statusFor(manifest, home) {
       const legacyAuth = path.endsWith(".toml") && repairTomlMcp(body, String(manifest.harness || "")) !== body;
       let url;
       try { url = mcpEntryUrl(path, body); } catch { url = undefined; }
-      const tools = url === undefined ? " (tools unknown: the file cannot be parsed)" : url === null ? "" : mcpUrlProfile(url) === "team" ? " (team: 15 tools)" : " (full: every tool)";
+      const tools = url === undefined ? " (tools unknown: the file cannot be parsed)" : url === null ? "" : mcpUrlProfile(url) === "team" ? " (team: short list, runs every tool)" : " (full: every tool)";
       rows.push({
         kind: "mcp",
         state: !ok ? "missing" : legacyAuth ? "drift" : tokenSet ? "ok" : "drift",
@@ -2225,7 +2225,7 @@ async function main() {
         : onDisk && !unreadable ? "kept from the entry already there"
         : args.profile ? "asked with --profile"
         : "new install";
-      console.log(`  ${C.dim}tools ${served === "team" ? "team (15 tools of /mcp?profile=team)" : "full (every tool of /mcp)"} — ${why}; --profile ${served === "team" ? "full" : "team"} switches${C.off}`);
+      console.log(`  ${C.dim}tools ${served === "team" ? "team (the short list of /mcp?profile=team, which runs every tool)" : "full (every tool of /mcp)"} — ${why}; --profile ${served === "team" ? "full" : "team"} switches${C.off}`);
       if (unreadable && !args.profile) {
         console.log(`  ${C.yellow}!${C.off} ${unreadable.path.replace(home, "~")} is ${unreadable.reason}: the ValorBrain address in it cannot be read, so the full instructions were kept. Once the file is fixed, run again; or pass --profile team (or full) to choose.`);
       }

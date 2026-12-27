@@ -1,4 +1,4 @@
-// FB-0605: a new install wires /mcp?profile=team (15 tools) with rules that name
+// FB-0605: a new install wires /mcp?profile=team (the short list) with rules that name
 // only those; an entry already on disk keeps its address on every re-run,
 // --relogin, upgrade and heal; --profile switches it. Run: npm test
 import { test } from 'node:test';
@@ -102,11 +102,11 @@ test('a new install wires the team address with the team rules; --status says so
         assert.equal(entry(h).url, TEAM);
         assert.match(rules(h), /profile: team/);
         assert.doesNotMatch(rules(h), /memory_used|feedback/);
-        assert.match(r.stdout, /tools team \(15 tools of \/mcp\?profile=team\) — new install/);
+        assert.match(r.stdout, /tools team \(the short list of \/mcp\?profile=team, which runs every tool\) — new install/);
         assert.deepEqual(state.asked, ['team']);
 
         const status = await cli(h, url, ['--status', '--harness', 'claude-code']);
-        assert.match(status.stdout, /registered \(team: 15 tools\)/);
+        assert.match(status.stdout, /registered \(team: short list, runs every tool\)/);
 
         const removed = await cli(h, url, ['--token', 'vbm_test', '--harness', 'claude-code', '--remove']);
         assert.equal(removed.code, 0, removed.stderr);
