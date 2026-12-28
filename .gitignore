@@ -1,3 +1,9 @@
 node_modules/
 *.tgz
 *.log
+
+# Local files written by coding agents. Claude Code saves each command approved with
+# "don't ask again" here, password included; **/ also covers copies in subfolders.
+**/.claude/settings.local.json
+.specstory/
+CLAUDE.local.md
