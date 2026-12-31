@@ -102,13 +102,12 @@ eles entregam só cita ferramentas que os dois têm (`memory_used` aparece como
 - Quem já tem a entrada continua no endereço dela: re-run, `--relogin`,
   `--mcp-only` e upgrade pedem ao engine o manifesto do perfil que está no
   disco. O self-heal nunca mexe na entrada.
-- O self-heal roda a versão que o engine fixou para os hooks. Uma 0.17 ou mais
-  nova pede o manifesto do perfil da entrada. Até o engine fixar a 0.17, quem
-  roda é a 0.16.2, que pede o manifesto sem perfil; como hooks e plugin são os
-  mesmos nos dois perfis e as instruções só são regravadas quando a versão do
-  contrato muda, ela não troca nada nesse intervalo. (Se o contrato mudasse de
-  versão antes, ela regravaria as instruções com o texto completo; por isso o
-  engine fixa a 0.17 antes de mudar o contrato.)
+- O self-heal roda a versão que o engine fixou para os hooks: a 0.17.2, desde
+  31/12/2026. Da 0.17 em diante ele pede o manifesto do perfil da entrada, e uma
+  mudança de contrato regrava as instruções com o texto desse perfil. A 0.16.2,
+  fixada antes, pedia o manifesto sem perfil: se ela regravou as instruções de
+  uma entrada `/mcp?profile=team`, o texto completo fica até a próxima mudança de
+  contrato ou até você rodar o connect de novo.
 - Arquivo de configuração que existe mas não dá para ler (JSON com comentário,
   por exemplo) conta como instalação existente de endereço desconhecido: o
   connect grava as instruções completas, que servem aos dois endereços, diz
