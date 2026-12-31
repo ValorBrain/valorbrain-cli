@@ -107,7 +107,8 @@ eles entregam só cita ferramentas que os dois têm (`memory_used` aparece como
   mudança de contrato regrava as instruções com o texto desse perfil. A 0.16.2,
   fixada antes, pedia o manifesto sem perfil: se ela regravou as instruções de
   uma entrada `/mcp?profile=team`, o texto completo fica até a próxima mudança de
-  contrato ou até você rodar o connect de novo.
+  contrato ou até você rodar o connect de novo. Da 0.17.3 em diante o self-heal
+  troca sozinho as instruções que são do outro perfil.
 - Arquivo de configuração que existe mas não dá para ler (JSON com comentário,
   por exemplo) conta como instalação existente de endereço desconhecido: o
   connect grava as instruções completas, que servem aos dois endereços, diz
@@ -194,7 +195,19 @@ self-hosted não é tocado pelo heal nem apagado por `--remove`/`--mcp-only`.
 
 ## Contexto por projeto (experimental)
 
-Para experimentar, crie `~/.valorbrain/context-focus.json` na sua conta.
+Para dizer de qual projeto é uma pasta, rode nela:
+
+```bash
+npx -y @valorbrain/connect@latest --project meu-app
+```
+
+O nome vai junto com cada prompt digitado nessa pasta ou dentro dela, e o motor
+dá prioridade aos fatos desse projeto. O caminho da pasta não sai da máquina.
+`--project off` tira. O comando grava em `projects`, no arquivo descrito abaixo,
+e não mexe no resto dele. Da 0.16.2 à 0.17.2 o comando gravava num lugar que o
+hook não lia; a 0.17.3 aproveita o que ficou lá.
+
+O mesmo arquivo reduz fatos de outras áreas. Para experimentar, crie `~/.valorbrain/context-focus.json` na sua conta.
 Use caminhos absolutos e termos específicos de pelo menos quatro caracteres.
 
 ```json

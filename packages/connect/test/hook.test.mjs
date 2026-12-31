@@ -1101,7 +1101,7 @@ test('setProjectFocus binds and clears ~/.valorbrain/context-focus.json without 
     assert.ok(setProjectFocus(h, repo, '/www/courtbook').error);
     assert.ok(setProjectFocus(h, repo, 'a').error);
 
-    // Preserves existing topics/resume when setting project, and preserves them when clearing project.
+    // Preserves what an older connect left in `directories` when setting and clearing; the slug goes to projects[] (#967).
     const focusPath = join(h, '.valorbrain', 'context-focus.json');
     mkdirSync(join(h, '.valorbrain'), { recursive: true });
     writeFileSync(focusPath, JSON.stringify({ version: 1, directories: { [repo]: { topics: ['courtbook', 'reservas'] } } }));
@@ -1110,15 +1110,17 @@ test('setProjectFocus binds and clears ~/.valorbrain/context-focus.json without 
     assert.equal(setRes.ok, true);
     assert.equal(setRes.project, 'courtbook');
     const afterSet = JSON.parse(readFileSync(focusPath, 'utf8'));
-    assert.deepEqual(afterSet.directories[setRes.dir], { topics: ['courtbook', 'reservas'], project: 'courtbook' });
+    assert.deepEqual(afterSet.directories[setRes.dir], { topics: ['courtbook', 'reservas'] });
+    assert.deepEqual(afterSet.projects, [{ root: setRes.dir, project: 'courtbook' }]);
 
     const clearRes = setProjectFocus(h, repo, 'off');
     assert.equal(clearRes.ok, true);
     assert.equal(clearRes.project, null);
     const afterClear = JSON.parse(readFileSync(focusPath, 'utf8'));
     assert.deepEqual(afterClear.directories[clearRes.dir], { topics: ['courtbook', 'reservas'] });
+    assert.deepEqual(afterClear.projects, []);
 
-    // Clearing a project-only entry removes the empty directory entry cleanly.
+    // Clearing a project-only entry removes the entry cleanly.
     const repo2 = join(h, 'work', 'solo');
     mkdirSync(repo2, { recursive: true });
     const set2 = setProjectFocus(h, repo2, 'solo-app');
@@ -1126,5 +1128,5 @@ test('setProjectFocus binds and clears ~/.valorbrain/context-focus.json without 
     const clear2 = setProjectFocus(h, repo2, 'clear');
     assert.equal(clear2.ok, true);
     const afterClear2 = JSON.parse(readFileSync(focusPath, 'utf8'));
-    assert.equal(afterClear2.directories[set2.dir], undefined);
+    assert.deepEqual(afterClear2.projects, []);
 });

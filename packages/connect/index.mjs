@@ -31,7 +31,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import {
-  CLIENT_VERSION, HOOK_PROTOCOL, PRIVACY_KEYS, canonicalHarness, claimHeal, clientHeaders, consentedScope, credsPath, ensureInstallIds, logConnect,
+  CLIENT_VERSION, HOOK_PROTOCOL, PRIVACY_KEYS, canonicalHarness, claimHeal, clientHeaders, consentedScope, credsPath, ensureInstallIds, focusProfile, logConnect,
   kiroEngineFromPayload, launcherPin, listCreds, noticePin, readCreds, readHealState, readStdinPayload, removeCreds, resolveCredentials,
   runHook, savedApiForToken, setPrivacy, STOP_TRANSCRIPT_HARNESSES, validProjectSlug, writeCreds, writeHealState,
 } from "./hook.mjs";
@@ -200,11 +200,12 @@ Options
                     checkpoint every few turns (default on). Saved like
                     --prompt; VALORBRAIN_CHECKPOINT=off|on wins over it. Gemini
                     CLI on a GitHub runner drops env from hooks; there only
-  --project slug|off  bind this directory in ~/.valorbrain/context-focus.json
-                    to a validated project slug (sent as an optional soft focus
-                    hint on prompt cues; no filesystem path is ever sent). Use
-                    --project off to clear the current directory's binding.
                     this switch works.
+  --project slug|off  bind this directory, and the ones under it, to a project
+                    slug in ~/.valorbrain/context-focus.json (sent as an
+                    optional soft focus hint with each prompt; no filesystem
+                    path is ever sent). Use --project off to clear this
+                    directory's binding.
 
 Unknown flags are named on stderr and ignored.
 
@@ -1301,7 +1302,7 @@ export function manifestTarget(rawPath, home, cwd = process.cwd()) {
 /**
  * `remove`: true takes every artifact out (--remove); a function picks the
  * artifacts to take out and keeps the rest (--mcp-only drops the per-turn
- * ones). A picked artifact with no file on disk is skipped, never created.
+ * ones). A picked artifact with no file on disk is never created.
  * `launcher`: the installed launcher path, substituted for
  * LAUNCHER_PLACEHOLDER (client=launcher manifests only).
  * `migrateSelfHosted` (explicit install only): self-hosted ValorBrain hook
@@ -1325,7 +1326,11 @@ function planFor(manifest, token, home, remove, cwd = process.cwd(), { launcher 
     if (!path) continue;
     const before = planned.has(path) ? planned.get(path) : existsSync(path) ? readFileSync(path, "utf-8") : null;
     const rm = typeof remove === "function" ? Boolean(remove(artifact)) : remove;
-    if (rm && before === null && remove !== true) continue;
+    if (rm && before === null) {
+      // --remove still answers for the path: its backup, and what recordWritten remembers of it.
+      if (remove === true) changes.push({ artifact, path, before, after: null, changed: false });
+      continue;
+    }
     // Substitute the real token, and expand `~` inside file contents too
     // (OpenCode stores an absolute instructions path in its config).
     const rendered = artifact.contents
@@ -1386,11 +1391,16 @@ function planFor(manifest, token, home, remove, cwd = process.cwd(), { launcher 
 function apply(changes, { dryRun, noBackup, remove = false }) {
   let wrote = 0, failed = 0;
   const backedUp = new Set();
+  const holdingToken = new Set();
   for (const c of changes) {
     const tag = c.artifact.best_effort ? ` ${C.yellow}[delivery unverified]${C.off}` : "";
     if (c.error) {
       console.log(`  ${C.red}✗${C.off} ${c.artifact.label}: ${c.error}`);
       console.log(`    ${C.dim}${c.path}${C.off}`);
+      if (remove && c.before !== null && withoutTokens(c.before) !== c.before && !holdingToken.has(c.path)) {
+        holdingToken.add(c.path);
+        console.log(`    ${C.yellow}the token is still in ${c.path}${C.off} — take the valorbrain entry out by hand`);
+      }
       failed++;
       continue;
     }
@@ -1526,12 +1536,13 @@ function withoutTokens(text) {
 
 /**
  * The backups on disk that --remove answers for: the ones of the files it
- * plans, of both kiro hook files (the other mode's is not in the manifest), and
- * of the real file behind a symlinked config, where the heal writes its copy.
- * Read before apply(): it may delete the link that leads there.
+ * plans (a file it could not edit counts, a path it refused does not), of both
+ * kiro hook files (the other mode's is not in the manifest), and of the real
+ * file behind a symlinked config, where the heal writes its copy. Read before
+ * apply(): it may delete the link that leads there.
  */
 function backupsOf(changes, harness, home, cwd = process.cwd()) {
-  const paths = changes.filter((c) => !c.error).map((c) => c.path);
+  const paths = changes.filter((c) => !c.error || c.before !== null).map((c) => c.path);
   if (harness === "kiro") {
     for (const rel of Object.values(KIRO_OTHER_MODE_FILES).flat()) paths.push(join(home, rel), join(cwd, rel));
   }
@@ -2041,6 +2052,7 @@ async function main() {
       console.log(`${C.green}✓${C.off} project focus for ${res.dir} → ${C.bold}${res.project}${C.off} ${C.dim}(${shortPath})${C.off}`);
     } else {
       console.log(`${C.green}✓${C.off} project focus cleared for ${res.dir} ${C.dim}(${shortPath})${C.off}`);
+      if (res.inherited) console.log(`  ${C.yellow}!${C.off} ${res.inherited.project} still applies here, from ${res.inherited.root}`);
     }
     return 0;
   }
@@ -2541,6 +2553,16 @@ function installedContractVersion(manifest, home) {
   return null;
 }
 
+/**
+ * The MCP profile a rules text was written for, from its marker line
+ * (`valorbrain-contract: vN harness: … profile: team`; the full rules name
+ * none). Null without a marker.
+ */
+function rulesProfile(text) {
+  const marker = /valorbrain-contract:\s*v\d+[^\n]*/.exec(text ?? "")?.[0];
+  return marker ? (/\bprofile:\s*team\b/.test(marker) ? "team" : "full") : null;
+}
+
 /** Protocolo de hook do manifesto instalado: 2 só quando o engine atendeu `hooks=2`. */
 function manifestHookProtocol(manifest) {
   return Number(manifest?.hook_protocol) === 2 ? 2 : 1;
@@ -2716,7 +2738,8 @@ async function maybeSelfHeal(api, token, harness, home, credsSource = null, engi
     let manifest = scopedManifest(await fetchManifest(api, id, { launcher: wantLauncher }), { harness: id, scope: null, home, kiroEngine: kiroMode });
     // The rules follow the MCP entry the person has (FB-0605): beside a team
     // entry, the team rules. The heal never writes the entry itself.
-    const profile = installedMcpProfile(manifest, home).profile === "team" ? "team" : "full";
+    const entryProfile = installedMcpProfile(manifest, home).profile;
+    const profile = entryProfile === "team" ? "team" : "full";
     if (profile === "team") manifest = scopedManifest(await fetchManifest(api, id, { launcher: wantLauncher, profile }), { harness: id, scope: null, home, kiroEngine: kiroMode });
     // Scope guard (contract C): an update that would collect more by default
     // than this person consented to is held — nothing installed, no file
@@ -2781,11 +2804,17 @@ async function maybeSelfHeal(api, token, harness, home, credsSource = null, engi
     // Contrato em drift: reaplica regras + hooks. Sem drift de contrato, só hooks
     // cujas ENTRADAS mudaram (ex.: v1 → v2) — reformatação de JSON não conta — e
     // os arquivos do plugin do Hermes cujos bytes mudaram.
+    // Rules of the other profile count too, under the same contract number: a
+    // connect that knows no profiles (≤ 0.16) writes the full rules beside a
+    // team entry (#966). Only when the entry was read and these are its rules
+    // (an engine that predates profiles answers the full ones); any other
+    // difference in the text waits for the next contract.
     // O Codex nunca migra sozinho: comando novo exige re-trust manual em
     // /hooks, e migrar sozinho desligaria o recall em silêncio.
+    const otherProfile = (c) => c.artifact.kind === "rules" && rulesProfile(c.after) === entryProfile && ![null, entryProfile].includes(rulesProfile(c.before));
     const relevant = contractDrift
       ? guarded
-      : guarded.filter((c) => (c.artifact.kind === "hooks" && hookEntriesChanged(c)) || c.artifact.kind === "plugin");
+      : guarded.filter((c) => (c.artifact.kind === "hooks" && hookEntriesChanged(c)) || c.artifact.kind === "plugin" || otherProfile(c));
     const codexNeedsReinstall = id === "codex" && relevant.some((c) => c.artifact.kind === "hooks" && launcherReferenced(c.after) && !launcherReferenced(c.before));
     const changes = relevant
       .filter((c) => c.artifact.kind !== "hooks" || (canMigrateHooks && id !== "codex"))
@@ -2807,6 +2836,8 @@ async function maybeSelfHeal(api, token, harness, home, credsSource = null, engi
         console.error(
           contractDrift
             ? `[valorbrain] contrato v${installed ?? "?"} -> v${expected} (${wrote} arquivo(s)) — vale no próximo carregamento`
+            : safe.some(otherProfile)
+            ? `[valorbrain] regras do perfil ${entryProfile} de volta (${wrote} arquivo(s)) — vale no próximo carregamento`
             : `[valorbrain] hooks atualizados (protocolo v${manifest?.hook_protocol ?? 1}, ${wrote} arquivo(s)) — vale no próximo carregamento`,
         );
       }
@@ -2888,9 +2919,10 @@ function hookEntriesChanged(change) {
 
 /**
  * Bind or clear the optional validated `project` focus slug for `dir` in
- * `~/.valorbrain/context-focus.json` (0600), preserving any existing profiles,
- * `topics`, or `resume` settings. Local paths stay local; only the slug is
- * ever sent as an opt-in soft focus hint on `event="prompt"`.
+ * `~/.valorbrain/context-focus.json` (0600): the `projects[]` entry of that
+ * directory, the list the prompt hook reads. Everything else in the file stays,
+ * and a file that cannot be read is never rewritten. Local paths stay local;
+ * only the slug is ever sent as an opt-in soft focus hint on `event="prompt"`.
  */
 export function setProjectFocus(home, dir, raw) {
   const value = String(raw ?? "").trim();
@@ -2899,35 +2931,52 @@ export function setProjectFocus(home, dir, raw) {
   if (!clear && !slug) {
     return { error: `--project expects a project slug (2-64 chars: a-z, 0-9, ., _, -) or "off" (got "${value}")` };
   }
-  let realDir = resolve(dir);
-  try { realDir = realpathSync(dir); } catch { /* directory may be virtual in tests */ }
+  const real = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
+  const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+  const realDir = real(dir);
   const filePath = join(home, ".valorbrain", "context-focus.json");
-  let doc = { version: 1, directories: {} };
-  try {
-    const parsed = JSON.parse(readFileSync(filePath, "utf-8"));
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      doc = { version: parsed.version || 1, ...parsed };
-      if (!doc.directories || typeof doc.directories !== "object" || Array.isArray(doc.directories)) {
-        doc.directories = {};
-      }
+  let doc = {};
+  if (existsSync(filePath)) {
+    try {
+      doc = JSON.parse(readFileSync(filePath, "utf-8"));
+    } catch (err) {
+      return { error: `${filePath} cannot be read (${err.message}) — fix or delete it and run --project again; nothing was changed` };
     }
-  } catch { /* fresh file */ }
-  const dirs = { ...doc.directories };
-  const prev = dirs[realDir] && typeof dirs[realDir] === "object" && !Array.isArray(dirs[realDir]) ? { ...dirs[realDir] } : {};
-  if (clear) {
-    delete prev.project;
-    if (Object.keys(prev).length === 0) delete dirs[realDir];
-    else dirs[realDir] = prev;
-  } else {
-    dirs[realDir] = { ...prev, project: slug };
+    if (!isObject(doc) || !Array.isArray(doc.projects ?? [])) {
+      return { error: `${filePath} is not a { "projects": [...] } file — fix or delete it and run --project again; nothing was changed` };
+    }
   }
-  doc.directories = dirs;
-  mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, JSON.stringify(doc, null, 2) + "\n", { mode: 0o600 });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, filePath);
-  return { ok: true, dir: realDir, project: slug, path: filePath };
+  const before = JSON.stringify(doc);
+  const isHere = (root) => typeof root === "string" && isAbsolute(root) && real(root) === realDir;
+  const without = ({ project, ...rest }) => rest;
+  const projects = doc.projects ?? [];
+  if (slug) {
+    const at = projects.findIndex((p) => isObject(p) && isHere(p.root));
+    doc.projects = at === -1 ? [...projects, { root: realDir, project: slug }] : projects.map((p, i) => (i === at ? { ...p, project: slug } : p));
+  } else if (projects.length > 0) {
+    doc.projects = projects.flatMap((p) => {
+      if (!isObject(p) || !("project" in p) || !isHere(p.root)) return [p];
+      const rest = without(p);
+      return Object.keys(rest).length > 1 ? [rest] : []; // nothing left but its root
+    });
+  }
+  // Where 0.16.2 to 0.17.2 wrote the slug: this directory's is settled above now.
+  if (isObject(doc.directories)) {
+    const left = Object.entries(doc.directories).flatMap(([root, d]) => {
+      if (!isObject(d) || !isHere(root)) return [[root, d]];
+      const rest = without(d);
+      return Object.keys(rest).length > 0 ? [[root, rest]] : [];
+    });
+    if (left.length > 0) doc.directories = Object.fromEntries(left);
+    else delete doc.directories;
+  }
+  if (JSON.stringify(doc) !== before) {
+    mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
+    writeFileAtomic(real(filePath), JSON.stringify(doc, null, 2) + "\n", 0o600);
+  }
+  // What the hook reads back for this directory: after `off`, maybe the one above still sends its slug.
+  const inForce = focusProfile(home, realDir);
+  return { ok: true, dir: realDir, project: slug, path: filePath, ...(clear && inForce?.project ? { inherited: { project: inForce.project, root: inForce.root } } : {}) };
 }
 
 // Pure pieces the tests exercise (node --test test/). Importing this module for

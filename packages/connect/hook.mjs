@@ -48,7 +48,7 @@ import { dirname, isAbsolute, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** This package's version. Also its directory name under ~/.valorbrain/bin/connect/. */
-export const CLIENT_VERSION = '0.17.2';
+export const CLIENT_VERSION = '0.17.3';
 
 export const HOOK_PROTOCOL = 2;
 export const DEFAULT_API = 'https://valorbrain-api.valor.digital';
@@ -988,14 +988,17 @@ export function focusPromptFacts(context, prompt, topics, audit) {
     return { context: compact, references: refs.length };
 }
 
-function focusProfile(home, cwd) {
+/** The context-focus.json entry of the deepest directory that holds `cwd`: what a prompt typed there uses. */
+export function focusProfile(home, cwd) {
     if (!home || !isAbsolute(str(cwd))) return null;
-    const profiles = readJson(join(home, '.valorbrain', 'context-focus.json'))?.projects;
-    if (!Array.isArray(profiles)) return null;
+    const config = readJson(join(home, '.valorbrain', 'context-focus.json'));
+    const profiles = Array.isArray(config?.projects) ? config.projects : [];
+    // `connect --project` of 0.16.2 to 0.17.2 wrote the slug here, where nothing read it (#967).
+    const older = Object.entries(config?.directories ?? {}).map(([root, d]) => ({ root, project: d?.project }));
     try {
         const dir = realpathSync(cwd);
         let best = null;
-        for (const profile of profiles) {
+        for (const profile of [...profiles, ...older]) {
             const hasTopics = Array.isArray(profile?.topics);
             const project = validProjectSlug(profile?.project);
             if (!isAbsolute(str(profile?.root)) || (!hasTopics && !project)) continue;
@@ -1003,7 +1006,7 @@ function focusProfile(home, cwd) {
             try { root = realpathSync(profile.root); } catch { continue; }
             if ((dir === root || dir.startsWith(root + sep)) && root.length > (best?.root.length || 0)) {
                 best = { root, topics: hasTopics ? profile.topics : [], project, resume: profile.resume };
-            }
+            } else if (root === best?.root && !best.project && older.includes(profile)) best.project = project;
         }
         return best;
     } catch { return null; }
