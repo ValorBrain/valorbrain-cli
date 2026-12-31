@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { SIGNED_ENV, signedManifestHeaders } from './signed-stub.mjs';
 
 process.env.VALORBRAIN_CONNECT_NO_MAIN = '1';
-const { installedMcpProfile, mcpEntryUrl, mcpUrlProfile } = await import('../index.mjs');
+const { installedMcpProfile, managedHash, mcpEntryUrl, mcpUrlProfile } = await import('../index.mjs');
 const { fallbackCue } = await import('../hook.mjs');
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'index.mjs');
@@ -29,18 +29,18 @@ process.on('exit', () => { for (const h of homes) rmSync(h, { recursive: true, f
 const FULL = 'https://mcp.example/mcp';
 const TEAM = 'https://mcp.example/mcp?profile=team';
 const HOOK = 'npx -y @valorbrain/connect@0.9.0 hook';
-const block = (v, team) => `<!-- valorbrain:begin -->\n${team ? 'Reading: memory_prepare, memory_retrieve.' : 'Declare with memory_used; report with feedback.'}\n<!-- valorbrain-contract: v${v} harness: claude-code${team ? ' profile: team' : ''} -->\n<!-- valorbrain:end -->\n`;
+const block = (v, team, extra = '') => `<!-- valorbrain:begin -->\n${team ? 'Reading: memory_prepare, memory_retrieve.' : 'Declare with memory_used; report with feedback.'}${extra}\n<!-- valorbrain-contract: v${v} harness: claude-code${team ? ' profile: team' : ''} -->\n<!-- valorbrain:end -->\n`;
 const hookEntry = (name) => [{ matcher: '', hooks: [{ type: 'command', command: `${HOOK} ${name} --harness=claude-code`, timeout: 10 }] }];
 
 /** The engine's manifest: `team` only when asked (a pre-0.17 engine, `profiles: false`, never answers it). */
-function manifest(v, team) {
+function manifest(v, team, extra) {
     return {
         name: 'Claude Code', harness: 'claude-code', contract_version: String(v), hooks_available: true, hook_protocol: 2,
         mcp_url: team ? TEAM : FULL, ...(team ? { profile: 'team' } : {}), notes: [],
         artifacts: [
             { kind: 'mcp', path: '~/.claude.json', label: 'MCP server entry (hosted)', strategy: 'write', best_effort: false,
                 contents: JSON.stringify({ mcpServers: { valorbrain: { type: 'http', url: team ? TEAM : FULL, headers: { Authorization: 'Bearer vbm_<YOUR_TOKEN>' } } } }, null, 2) + '\n' },
-            { kind: 'rules', path: '~/.claude/CLAUDE.md', label: 'agent instructions (managed block)', strategy: 'merge', best_effort: false, contents: block(v, team) },
+            { kind: 'rules', path: '~/.claude/CLAUDE.md', label: 'agent instructions (managed block)', strategy: 'merge', best_effort: false, contents: block(v, team, extra) },
             { kind: 'hooks', path: '~/.claude/settings.json', label: 'lifecycle hooks', strategy: 'write', best_effort: false,
                 contents: JSON.stringify({ hooks: { SessionStart: hookEntry('session-start'), Stop: hookEntry('stop') } }, null, 2) + '\n' },
         ],
@@ -49,7 +49,7 @@ function manifest(v, team) {
 
 /** Engine + app (device login for --relogin), recording the profile each manifest request asked for. */
 function stub({ profiles = true } = {}) {
-    const state = { version: 9, asked: [], round: 0, polls: 0 };
+    const state = { version: 9, extra: '', asked: [], round: 0, polls: 0 };
     const server = createServer((req, res) => {
         const u = new URL(req.url, 'http://stub');
         req.resume();
@@ -57,7 +57,7 @@ function stub({ profiles = true } = {}) {
             const send = (status, obj) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
             if (u.pathname === '/setup/artifacts') {
                 state.asked.push(u.searchParams.get('profile'));
-                const body = JSON.stringify(manifest(state.version, profiles && u.searchParams.get('profile') === 'team'));
+                const body = JSON.stringify(manifest(state.version, profiles && u.searchParams.get('profile') === 'team', state.extra));
                 res.writeHead(200, { 'content-type': 'application/json', ...signedManifestHeaders(body) });
                 return res.end(body);
             }
@@ -174,6 +174,100 @@ test('an entry on the team address stays there on re-run and heal; --profile swi
         assert.doesNotMatch(rules(h), /memory_used/);
     } finally {
         server.close();
+    }
+});
+
+/** What a connect that knows no profiles (≤ 0.16) leaves beside a team entry: the full rules of the current contract, on its record. */
+function fullRulesBesideTeam(h) {
+    const path = join(h, '.claude', 'CLAUDE.md');
+    writeFileSync(path, `# mine\n\n${block(9, false)}`);
+    const statePath = join(h, '.valorbrain', 'connect-state.json');
+    const saved = JSON.parse(readFileSync(statePath, 'utf-8'));
+    saved.written[path] = managedHash({ kind: 'rules', strategy: 'merge' }, path, rules(h));
+    writeFileSync(statePath, JSON.stringify(saved));
+}
+const heal = (h, url) => cli(h, url, ['heal', '--harness=claude-code']);
+
+test('#966: full rules of the current contract beside a team entry: the heal puts the team rules back', async () => {
+    const { server, url } = await stub();
+    const h = home();
+    try {
+        assert.equal((await install(h, url)).code, 0);
+        fullRulesBesideTeam(h);
+        const entryBefore = readFileSync(join(h, '.claude.json'), 'utf-8');
+        const settings = readFileSync(join(h, '.claude', 'settings.json'), 'utf-8');
+
+        const r = await heal(h, url);
+        assert.equal(rules(h), `# mine\n\n${block(9, true)}`, 'the team rules, and what the person wrote around them');
+        assert.match(r.stderr, /regras do perfil team/);
+        assert.equal(readFileSync(join(h, '.claude.json'), 'utf-8'), entryBefore);
+        assert.equal(readFileSync(join(h, '.claude', 'settings.json'), 'utf-8'), settings);
+
+        const again = await heal(h, url);
+        assert.doesNotMatch(again.stderr, /regras do perfil/);
+    } finally {
+        server.close();
+    }
+});
+
+test('#966: rules already of the profile of the entry are not rewritten, whatever else the engine changed in the text', async () => {
+    const { server, state, url } = await stub();
+    try {
+        for (const profile of ['full', 'team']) {
+            const h = home();
+            state.extra = '';
+            assert.equal((await install(h, url, ['--profile', profile])).code, 0);
+            const before = rules(h);
+            assert.equal(/profile: team/.test(before), profile === 'team');
+            // A wording change with the same contract number reaches a machine on the next contract or re-run, not on a heal.
+            state.extra = ' Reworded.';
+            const r = await heal(h, url);
+            assert.equal(rules(h), before);
+            assert.doesNotMatch(r.stderr, /regras|contrato/);
+        }
+    } finally {
+        server.close();
+    }
+});
+
+test('#966: full rules edited by hand beside a team entry stay as the person left them', async () => {
+    const { server, url } = await stub();
+    const h = home();
+    try {
+        assert.equal((await install(h, url)).code, 0);
+        fullRulesBesideTeam(h);
+        const edited = rules(h).replace('report with feedback.', 'report with feedback. And always in Portuguese.');
+        writeFileSync(join(h, '.claude', 'CLAUDE.md'), edited);
+        const r = await heal(h, url);
+        assert.equal(rules(h), edited);
+        assert.match(r.stderr, /CLAUDE\.md: edited by hand/);
+    } finally {
+        server.close();
+    }
+});
+
+test('#966: rules are not switched on a guess: an engine without profiles, an unreadable config, no entry at all', async () => {
+    const modern = await stub();
+    const old = await stub({ profiles: false });
+    try {
+        const cases = [
+            // Team entry, team rules, an engine that answers only the full manifest.
+            { url: old.url, before: () => {} },
+            { url: modern.url, before: (h) => writeFileSync(join(h, '.claude.json'), '{ trailing, }') },
+            { url: modern.url, before: (h) => writeFileSync(join(h, '.claude.json'), JSON.stringify({ mcpServers: {} })) },
+        ];
+        for (const [i, c] of cases.entries()) {
+            const h = home();
+            assert.equal((await install(h, modern.url)).code, 0);
+            c.before(h);
+            const before = rules(h);
+            assert.match(before, /profile: team/);
+            await heal(h, c.url);
+            assert.equal(rules(h), before, `case ${i}`);
+        }
+    } finally {
+        modern.server.close();
+        old.server.close();
     }
 });
 

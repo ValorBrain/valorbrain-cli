@@ -1,5 +1,23 @@
 # Changelog — @valorbrain/connect
 
+## 0.17.3 — 2026-12-31
+
+- **O `--project` passa a valer.** Ele dizia que tinha gravado o projeto, mas gravava num
+  lugar que o hook de prompt não lia, então nada era enviado. Agora o projeto vai junto com
+  cada prompt da pasta e das que estão dentro dela. Quem já rodou o `--project` da 0.16.2 à
+  0.17.2 não precisa rodar de novo. O que a pessoa escreveu em `projects` no
+  `~/.valorbrain/context-focus.json` fica como está.
+- Um `context-focus.json` que não é JSON válido não é mais regravado do zero: o `--project`
+  diz qual arquivo corrigir e sai com código 2. O `--project off` avisa quando a pasta de
+  cima ainda manda o projeto dela.
+- **O self-heal troca as instruções que são do outro perfil.** Ele só comparava o número do
+  contrato. Uma instalação em `/mcp?profile=team` que recebesse as instruções completas por
+  uma versão antiga do connect ficava com elas até o contrato seguinte. Instrução já certa
+  não é regravada, e a editada à mão fica como está.
+- **O `--remove` diz em qual arquivo o token ficou** quando a configuração não é JSON válido
+  e ele não consegue tirar a entrada. A cópia `.valorbrain-bak` desse arquivo também é limpa.
+- O `--remove` não cria mais o arquivo de hooks ou de MCP que não existia.
+
 ## 0.17.2 — 2026-12-31
 
 - **O `--remove` não deixa mais o token no disco.** Ele tirava a entrada do ValorBrain da

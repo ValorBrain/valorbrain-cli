@@ -157,6 +157,52 @@ test('a machine an older connect already removed: --remove again cleans the copy
     assert.doesNotMatch(again.stdout, /take the token out/);
 }));
 
+test('a copy holding two tokens loses both', () => withEngine(async (cli) => {
+    const h = home();
+    put(h, '.cursor/mcp.json', mineJson);
+    // An entry signed in twice: the old token stayed in a second server the person kept by hand.
+    const left = JSON.stringify({ mcpServers: { valorbrain: { url: MCP, headers: { Authorization: `Bearer ${NEW}` } }, spare: { url: MCP, headers: { Authorization: `Bearer ${OLD}` } } } }, null, 2);
+    const bak = put(h, '.cursor/mcp.json.valorbrain-bak', left);
+    const r = await cli(h, ['--remove', '--harness', 'cursor']);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(readFileSync(bak, 'utf-8'), left.replace(NEW, REDACTED).replace(OLD, REDACTED));
+}));
+
+test('a config that is not valid JSON: --remove names the file that still holds the token, and cleans its copy', () => withEngine(async (cli) => {
+    // Gemini: the MCP entry and the hooks share the file, so the plan fails twice on it.
+    for (const harness of ['cursor', 'gemini-cli']) {
+        const h = home();
+        const { path } = HARNESSES[harness];
+        const broken = `// my servers\n${JSON.stringify({ mcpServers: { valorbrain: { url: MCP, headers: { Authorization: `Bearer ${NEW}` } } } }, null, 2)}\n`;
+        const config = put(h, path, broken);
+        const bak = put(h, `${path}.valorbrain-bak`, `Bearer ${OLD}\n`);
+
+        const r = await cli(h, ['--remove', '--harness', harness]);
+        assert.equal(r.code, 1);
+        assert.equal(readFileSync(config, 'utf-8'), broken, 'never rewritten');
+        assert.equal(r.stdout.split(`the token is still in ${config}`).length - 1, 1, r.stdout);
+        assert.equal(readFileSync(bak, 'utf-8'), `Bearer ${REDACTED}\n`);
+        assert.doesNotMatch(r.stdout + r.stderr, new RegExp(`${OLD}|${NEW}`));
+    }
+
+    // Broken, but with no token in it: nothing to say about one.
+    const h = home();
+    put(h, '.cursor/mcp.json', '{ trailing, }');
+    const r = await cli(h, ['--remove', '--harness', 'cursor']);
+    assert.equal(r.code, 1);
+    assert.doesNotMatch(r.stdout, /the token is still in/);
+}));
+
+test('--remove creates no file that was not there', () => withEngine(async (cli) => {
+    for (const harness of Object.keys(HARNESSES)) {
+        const h = home();
+        const r = await cli(h, ['--remove', '--harness', harness]);
+        assert.equal(r.code, 0, r.stdout + r.stderr);
+        assert.doesNotMatch(r.stdout, /create/);
+        for (const rel of [HARNESSES[harness].path, HARNESSES[harness].hooks].filter(Boolean)) assert.equal(existsSync(join(h, rel)), false, `${harness}: ${rel}`);
+    }
+}));
+
 test('--remove --no-backup writes no copy and still cleans the ones already there', () => withEngine(async (cli) => {
     const h = home();
     put(h, '.cursor/mcp.json', mineJson);
