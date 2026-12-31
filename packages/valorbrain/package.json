@@ -1,0 +1,36 @@
+{
+  "name": "valorbrain",
+  "version": "0.1.0",
+  "description": "The ValorBrain CLI under its short name: installs @valorbrain/cli and runs the same command.",
+  "license": "MIT",
+  "homepage": "https://valorbrain.si/",
+  "type": "module",
+  "bin": {
+    "valorbrain": "bin.js"
+  },
+  "files": [
+    "bin.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "@valorbrain/cli": ">=0.7.0 <1"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ValorBrain/valorbrain-cli.git",
+    "directory": "packages/valorbrain"
+  },
+  "keywords": [
+    "valorbrain",
+    "memory",
+    "agent",
+    "mcp",
+    "ai",
+    "claude",
+    "cursor"
+  ]
+}

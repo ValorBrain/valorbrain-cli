@@ -25,6 +25,7 @@ graph LR
 | `lib/detect.js` | Sugere `--agent-caller` do ambiente; **nunca infere** — declaração é do agente |
 | `lib/mcp-proxy.js` | Ponte stdio→HTTP para clientes MCP (`mcp --token vbm_…`) |
 | `packages/connect` | Pacote auxiliar de onboarding |
+| `packages/valorbrain` | O CLI pelo nome curto: o pacote `valorbrain` do npm depende de `@valorbrain/cli` e roda o mesmo comando. Aceita qualquer 0.x do CLI, então não sai junto com ele; o `publish.yml` não o publica |
 
 ## Credenciais
 
