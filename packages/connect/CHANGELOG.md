@@ -1,5 +1,19 @@
 # Changelog — @valorbrain/connect
 
+## 0.17.2 — 2026-12-31
+
+- **O `--remove` não deixa mais o token no disco.** Ele tirava a entrada do ValorBrain da
+  configuração e guardava o arquivo de antes, com o token inteiro, em `.valorbrain-bak`.
+  Acontecia nos 11 agentes. A cópia continua, com `vbm_<YOUR_TOKEN>` no lugar do token.
+- **As cópias que já estavam lá também são limpas**: as da instalação, as do self-heal
+  (inclusive ao lado do arquivo de verdade, quando a configuração é um link) e as de um
+  `--remove` antigo. Quem já removeu com uma versão anterior roda
+  `npx -y @valorbrain/connect@latest --remove` de novo. Vale também com `--no-backup`. Se
+  uma cópia não puder ser limpa, o connect diz qual e sai com código 1.
+- O `--remove` termina dizendo que o token continua valendo e onde revogar. Ele nunca
+  revogou: outro agente do computador pode usar o mesmo token.
+- O `--remove` não precisa de `--token`, e a ajuda e o README não pedem mais.
+
 ## 0.17.1 — 2026-12-27
 
 - **As mensagens não dizem mais "15 tools".** O `/mcp?profile=team` lista 19 ferramentas e

@@ -171,7 +171,7 @@ test("init --agent --json lists connect commands without leaking mcp_token, dete
     assert.equal(next.connect[0].command, `npx -y @valorbrain/connect@latest --api ${engine.url} --harness codex`);
     assert.equal(next.connect[0].harness, "codex");
     assert.match(next.connect[0].consent, /prompt of each turn/);
-    assert.match(next.connect[0].consent, /--harness codex --prompt off` and `--checkpoint off`.*VALORBRAIN_SEND_PROMPT=off.*only the hooks, re-run the install with --mcp-only; --remove undoes everything/);
+    assert.match(next.connect[0].consent, /--harness codex --prompt off` and `--checkpoint off`.*VALORBRAIN_SEND_PROMPT=off.*only the hooks, re-run the install with --mcp-only; --remove takes out the MCP entry, rules, hooks and saved credentials, and the token works until it is revoked in the app/);
     assert.equal(next.connect[0].mcp_only, `npx -y @valorbrain/connect@latest --api ${engine.url} --harness codex --mcp-only`);
     assert.match(next.connect[0].consent, /what-leaves-your-machine/);
     // Quoted: unquoted, zsh reads the `?` as a glob and refuses the command.

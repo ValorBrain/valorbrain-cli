@@ -15,7 +15,7 @@
  *   npx @valorbrain/connect --token vbm_xxx --harness kiro
  *   npx @valorbrain/connect --token vbm_xxx --dry-run
  *   npx @valorbrain/connect --status
- *   npx @valorbrain/connect --token vbm_xxx --remove
+ *   npx @valorbrain/connect --remove
  *
  * The engine is the source of truth for what gets written: update the contract
  * server-side and the next run of this installer picks it up. Nothing here needs
@@ -130,7 +130,7 @@ ${C.bold}@valorbrain/connect${C.off} — wire a CLI agent harness to hosted Valo
   npx @valorbrain/connect --status                         what is wired right now
   npx @valorbrain/connect --project my-app                 focus prompts in this directory on a project slug
   npx @valorbrain/connect --project off                    clear the project focus for this directory
-  npx @valorbrain/connect --token vbm_xxx --remove         undo
+  npx @valorbrain/connect --remove                         undo (keeps .valorbrain-bak copies, without the token)
 
 Options
   --token vbm_…     MCP token (Settings → MCP Tokens in the app). Or set VALORBRAIN_MCP_TOKEN.
@@ -1383,7 +1383,7 @@ function planFor(manifest, token, home, remove, cwd = process.cwd(), { launcher 
   return changes;
 }
 
-function apply(changes, { dryRun, noBackup }) {
+function apply(changes, { dryRun, noBackup, remove = false }) {
   let wrote = 0, failed = 0;
   const backedUp = new Set();
   for (const c of changes) {
@@ -1416,7 +1416,7 @@ function apply(changes, { dryRun, noBackup }) {
       // Once per file: a chained change's `before` is the previous change's
       // output, and backing that up would overwrite the copy of the original.
       if (c.before !== null && !noBackup && !backedUp.has(c.path)) {
-        writeBackup(c.path, c.before);
+        writeBackup(c.path, remove ? withoutTokens(c.before) : c.before);
         backedUp.add(c.path);
       }
       if (c.after === null) {
@@ -1507,14 +1507,64 @@ export function resolveInstallApi({ flag, env = {}, home, harness, token }) {
   return { api: r.api, from };
 }
 
+const backupPath = (path) => `${path}.valorbrain-bak`;
+
 /**
  * Backups are private: a v1 hook file carries the token on its command line,
  * and a harness config carries it in its MCP entry.
  */
 function writeBackup(path, contents) {
-  const bak = `${path}.valorbrain-bak`;
+  const bak = backupPath(path);
   writeFileSync(bak, contents, { mode: 0o600 });
   try { chmodSync(bak, 0o600); } catch { /* not supported on this fs */ }
+}
+
+/** The text with the placeholder of the manifest where each MCP token was. */
+function withoutTokens(text) {
+  return text.replace(/vbm_[A-Za-z0-9_-]+/g, TOKEN_PLACEHOLDER);
+}
+
+/**
+ * The backups on disk that --remove answers for: the ones of the files it
+ * plans, of both kiro hook files (the other mode's is not in the manifest), and
+ * of the real file behind a symlinked config, where the heal writes its copy.
+ * Read before apply(): it may delete the link that leads there.
+ */
+function backupsOf(changes, harness, home, cwd = process.cwd()) {
+  const paths = changes.filter((c) => !c.error).map((c) => c.path);
+  if (harness === "kiro") {
+    for (const rel of Object.values(KIRO_OTHER_MODE_FILES).flat()) paths.push(join(home, rel), join(cwd, rel));
+  }
+  const out = new Set();
+  for (const p of paths) {
+    out.add(backupPath(p));
+    try { out.add(backupPath(realpathSync(p))); } catch { /* no such file */ }
+  }
+  return [...out].filter((p) => existsSync(p));
+}
+
+/**
+ * --remove: take the token out of the backups already there (an install, a
+ * re-run, the heal or an older --remove wrote them, maybe with an older token).
+ * The rest of each copy stays. Returns how many still hold a token.
+ */
+function cleanBackups(baks, { dryRun }) {
+  let failed = 0;
+  for (const bak of baks) {
+    try {
+      const text = readFileSync(bak, "utf-8");
+      const clean = withoutTokens(text);
+      if (clean === text) continue;
+      if (!dryRun) writeFileAtomic(realpathSync(bak), clean, 0o600);
+      console.log(`  ${C.green}${dryRun ? "→" : "✓"}${C.off} take the token out of the backup copy`);
+      console.log(`    ${C.dim}${bak}${C.off}`);
+    } catch (err) {
+      console.log(`  ${C.red}✗${C.off} the token is still in the backup copy — delete it by hand: ${err.message}`);
+      console.log(`    ${C.dim}${bak}${C.off}`);
+      failed++;
+    }
+  }
+  return failed;
 }
 
 /**
@@ -2333,7 +2383,9 @@ async function main() {
     // files (listed in the plan); --mcp-only and --remove never touch them.
     const changes = planFor(manifest, tokenFor(harness), home, mcpOnly ? isPerTurn : args.remove, process.cwd(), { launcher, migrateSelfHosted: !args.remove && !mcpOnly });
     if (!args.remove) await confirmHandEdits(changes, home, args);
+    const baks = args.remove ? backupsOf(changes, harness, home) : [];
     const res = apply(changes, args);
+    failed += cleanBackups(baks, args);
     if (!args.dryRun) recordWritten(home, changes, { forget: args.remove });
     failed += res.failed;
     // kiro fires hooks from exactly one file kind per engine (scopedManifest
@@ -2435,7 +2487,11 @@ async function main() {
     console.log(`${C.green}✓${C.off} delete hook credentials ${C.dim}${credsLabel}${C.off}`);
   }
   if (args.dryRun) console.log(`${C.yellow}Dry run — nothing was written.${C.off}`);
-  else if (!args.status && !args.remove) {
+  else if (args.remove) {
+    // The token is the computer's: another agent here may still use it, so revoking is the person's call.
+    console.log(`The token still works until you revoke it: ${C.bold}${resolveAppUrl({ flag: args.app, env: process.env })}/settings/mcp-tokens${C.off}`);
+    console.log(`${C.dim}Revoking it stops every agent that uses it.${failed > 0 ? "" : " Any .valorbrain-bak copy of the files above stays, without the token."}${C.off}`);
+  } else if (!args.status) {
     console.log(`Restart your agent, then verify with: ${C.bold}npx @valorbrain/connect --status${C.off}`);
     console.log(`${C.dim}First thing to try in the agent:${C.off} "Use ValorBrain: what do you already know about this project? Then save a summary of what we are doing now."`);
   }

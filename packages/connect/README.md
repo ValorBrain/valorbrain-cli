@@ -12,7 +12,7 @@ npx -y @valorbrain/connect@latest --token vbm_xxx --dry-run  # mostra o plano
 npx -y @valorbrain/connect@latest --harness codex --mcp-only # só MCP + instruções, sem hooks
 npx -y @valorbrain/connect@latest --harness codex --profile full  # todas as ferramentas (o padrão novo são 15)
 npx -y @valorbrain/connect@latest --status                   # o que está instalado (e o modo)
-npx -y @valorbrain/connect@latest --token vbm_xxx --remove   # desfaz
+npx -y @valorbrain/connect@latest --remove                   # desfaz (o que fica no disco: abaixo)
 npx -y @valorbrain/connect@latest --harness codex --prompt off       # não envia o prompt (só muda a escolha)
 npx -y @valorbrain/connect@latest --harness gemini-cli --checkpoint off  # sem checkpoint (só muda a escolha)
 ```
@@ -46,6 +46,25 @@ diz onde achar o token certo. A ordem:
    `~/.valorbrain/config.json` — para os agentes que ainda não têm token salvo
    neste computador (os já conectados mantêm o seu; `--relogin` troca todos, inclusive o que o `init --agent` criou)
 5. sem nada disso, o login pelo navegador (abaixo)
+
+Um token passado em `--token` fica no histórico do terminal e pode ficar no log
+do npm (`~/.npm/_logs`). O login pelo navegador não deixa nenhum dos dois.
+
+## O que o `--remove` deixa no disco
+
+O `--remove` tira a entrada MCP, as instruções, os hooks e a credencial em
+`~/.valorbrain/connect.json`. Ficam:
+
+- as cópias `.valorbrain-bak` dos arquivos que o connect mudou, com
+  `vbm_<YOUR_TOKEN>` no lugar do token. Até a 0.17.1 a cópia da configuração
+  ficava com o token inteiro: rodar o `--remove` de novo limpa as que sobraram;
+- `~/.valorbrain/connect-state.json`, o estado do instalador, sem token;
+- o que não é do connect: o `~/.valorbrain/config.json` do `@valorbrain/cli`, que
+  guarda o token do `init --agent`, o histórico do terminal e os logs do npm.
+
+O `--remove` **não revoga o token**. Para encerrar o acesso, revogue em
+[Settings → MCP Tokens](https://valorbrain.valor.digital/settings/mcp-tokens).
+Isso para todos os agentes que usam o mesmo token.
 
 ## Onde o instalador escreve
 

@@ -85,13 +85,15 @@ it lives. `init --agent` prints both credentials, labeled, and the next step
 for the clients it finds on `PATH` (`claude`, `codex`, `gemini`), the same
 commands as https://valorbrain.com.br/connect.md. These are CLIs with hooks, so
 the first command is the connect installer — `npx -y @valorbrain/connect@latest
---token <mcp_token> --harness <claude-code|codex|gemini-cli>`, MCP + rules +
-hooks — followed by one consent line: the hooks send the prompt of each turn to
-your ValorBrain workspace; opt out with `--prompt off` and `--checkpoint off`
-(or `VALORBRAIN_SEND_PROMPT=off` / `VALORBRAIN_CHECKPOINT=off`; Gemini CLI passes
-them to its hooks too, except on a GitHub runner, and the saved choices always
-work); to drop only the hooks, re-run the install with `--mcp-only`; `--remove`
-undoes everything (MCP entry, rules, hooks, saved credentials)
+--harness <claude-code|codex|gemini-cli>`, MCP + rules + hooks, with the token
+read from the config file — followed by one consent line: the hooks send the
+prompt of each turn to your ValorBrain workspace; opt out with `--prompt off`
+and `--checkpoint off` (or `VALORBRAIN_SEND_PROMPT=off` /
+`VALORBRAIN_CHECKPOINT=off`; Gemini CLI passes them to its hooks too, except on
+a GitHub runner, and the saved choices always work); to drop only the hooks, re-run the install with `--mcp-only`; `--remove`
+takes out the MCP entry, rules, hooks and saved credentials. It does not revoke
+the token, which works until you revoke it in
+[Settings → MCP Tokens](https://valorbrain.valor.digital/settings/mcp-tokens)
 ([what leaves your machine](https://docs.valorbrain.com.br/docs/concepts/what-leaves-your-machine)).
 The no-hooks path follows: the same command with `--mcp-only` (MCP server +
 rules, nothing sent per turn), or the plain MCP command by hand. When the
